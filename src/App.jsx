@@ -1,0 +1,1735 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  bresenhamLine,
+  midpointCircle,
+  midpointEllipse,
+  identityMatrix,
+  translationMatrix,
+  rotationMatrix,
+  scalingMatrix,
+  multiplyMatrices,
+  applyMatrixToPoint
+} from './mathUtils';
+
+const COLOR_PRESETS = [
+  '#8b5cf6', // Purple (Canva Theme)
+  '#6366f1', // Indigo
+  '#10b981', // Emerald
+  '#3b82f6', // Blue
+  '#f59e0b', // Amber
+  '#f43f5e', // Rose
+  '#000000', // Black
+  '#64748b', // Slate Gray
+  '#ffffff', // White
+];
+
+const RESOLUTIONS = [
+  { name: 'SD (640x480)', w: 640, h: 480 },
+  { name: 'SVGA (800x600)', w: 800, h: 600 },
+  { name: 'XGA (1024x768)', w: 1024, h: 768 },
+  { name: 'HD (1280x720)', w: 1280, h: 720 },
+];
+
+export default function App() {
+  // --- KANVAS RESOLUSI & VIEWPORT ---
+  const [canvasWidth, setCanvasWidth] = useState(800);
+  const [canvasHeight, setCanvasHeight] = useState(600);
+  const [gridScale, setGridScale] = useState(8);
+  const [showGridLines, setShowGridLines] = useState(true);
+  const [canvasTheme, setCanvasTheme] = useState('transparent'); // light | dark | transparent
+  const [sketchyMode, setSketchyMode] = useState(false); // Excalidraw style wiggle
+  const [gridSnap, setGridSnap] = useState(false); // Snap to nearest grid coordinate
+
+  // --- ATRIBUT PRIMITIF DRAWING ---
+  const [activeTool, setActiveTool] = useState('line-bresenham');
+  const [strokeColor, setStrokeColor] = useState('#8b5cf6');
+  const [lineWidth, setLineWidth] = useState(1);
+  const [lineType, setLineType] = useState('solid'); // solid | dashed | dotted
+  const [grayscaleAmount, setGrayscaleAmount] = useState(0);
+
+  // --- TRANSFORMAASI MANUAL ---
+  const [tx, setTx] = useState(0);
+  const [ty, setTy] = useState(0);
+  const [rotationAngle, setRotationAngle] = useState(0);
+  const [sx, setSx] = useState(1);
+  const [sy, setSy] = useState(1);
+  const [pivotMode, setPivotMode] = useState('center'); // center | origin | custom
+  const [customPivotX, setCustomPivotX] = useState(0);
+  const [customPivotY, setCustomPivotY] = useState(0);
+
+  // --- ENGINE ANIMASI ---
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [animationType, setAnimationType] = useState('rotate');
+  const [animationSpeed, setAnimationSpeed] = useState(2);
+
+  // --- DAFTAR LAYER SHAPES & HISTORY ---
+  const [shapes, setShapes] = useState([
+    {
+      id: 'default-line-1',
+      name: 'Garis Sketsa Awal',
+      type: 'line',
+      x1: 15, y1: 15, x2: 45, y2: 35,
+      color: '#8b5cf6', thickness: 2, lineType: 'solid',
+      visible: true, locked: false
+    },
+    {
+      id: 'default-circle-1',
+      name: 'Lingkaran Midpoint',
+      type: 'circle',
+      xc: 75, yc: 35, r: 15,
+      color: '#10b981', thickness: 1, lineType: 'dashed',
+      visible: true, locked: false
+    }
+  ]);
+  const [selectedShapeId, setSelectedShapeId] = useState(null);
+  const [undoStack, setUndoStack] = useState([]);
+  const [redoStack, setRedoStack] = useState([]);
+
+  // --- LAPORAN TAB ---
+  const [activeDocTab, setActiveDocTab] = useState('line');
+
+  // --- PERFORMANCE REFS (BYPASS REACT LAG CYCLE) ---
+  const canvasRef = useRef(null);
+  const shapesRef = useRef(shapes);
+  const activeToolRef = useRef(activeTool);
+  const strokeColorRef = useRef(strokeColor);
+  const lineWidthRef = useRef(lineWidth);
+  const lineTypeRef = useRef(lineType);
+  const grayscaleAmountRef = useRef(grayscaleAmount);
+  const canvasThemeRef = useRef(canvasTheme);
+  const sketchyModeRef = useRef(sketchyMode);
+  const gridSnapRef = useRef(gridSnap);
+  const selectedShapeIdRef = useRef(selectedShapeId);
+  const canvasWidthRef = useRef(canvasWidth);
+  const canvasHeightRef = useRef(canvasHeight);
+  const gridScaleRef = useRef(gridScale);
+
+  // Mouse coordinate and drag vectors
+  const isDrawingRef = useRef(false);
+  const startPosRef = useRef({ x: 0, y: 0 });
+  const currentPosRef = useRef({ x: 0, y: 0 });
+  const polyVerticesRef = useRef([]);
+
+  // Shape drag-to-move
+  const draggedShapeRef = useRef(null);
+  const dragStartGridPosRef = useRef({ x: 0, y: 0 });
+  const dragStartShapeStateRef = useRef(null);
+
+  // Handle drag-to-resize & drag-to-rotate (Canva style)
+  const activeHandleRef = useRef(null);
+  const dragStartAngleRef = useRef(0);
+
+  // Sync state ke Ref
+  useEffect(() => { shapesRef.current = shapes; }, [shapes]);
+  useEffect(() => { activeToolRef.current = activeTool; }, [activeTool]);
+  useEffect(() => { strokeColorRef.current = strokeColor; }, [strokeColor]);
+  useEffect(() => { lineWidthRef.current = lineWidth; }, [lineWidth]);
+  useEffect(() => { lineTypeRef.current = lineType; }, [lineType]);
+  useEffect(() => { grayscaleAmountRef.current = grayscaleAmount; }, [grayscaleAmount]);
+  useEffect(() => { canvasThemeRef.current = canvasTheme; }, [canvasTheme]);
+  useEffect(() => { sketchyModeRef.current = sketchyMode; }, [sketchyMode]);
+  useEffect(() => { gridSnapRef.current = gridSnap; }, [gridSnap]);
+  useEffect(() => { selectedShapeIdRef.current = selectedShapeId; }, [selectedShapeId]);
+  useEffect(() => { canvasWidthRef.current = canvasWidth; }, [canvasWidth]);
+  useEffect(() => { canvasHeightRef.current = canvasHeight; }, [canvasHeight]);
+  useEffect(() => { gridScaleRef.current = gridScale; }, [gridScale]);
+
+  const cols = Math.floor(canvasWidth / gridScale);
+  const rows = Math.floor(canvasHeight / gridScale);
+
+  // --- UNDO / REDO ---
+  const pushState = (newShapes) => {
+    setUndoStack(prev => [...prev, shapes]);
+    setRedoStack([]);
+    setShapes(newShapes);
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack(prevStack => prevStack.slice(0, -1));
+    setRedoStack(prevStack => [...prevStack, shapes]);
+    setShapes(prev);
+    setSelectedShapeId(null);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack(prevStack => prevStack.slice(0, -1));
+    setUndoStack(prevStack => [...prevStack, shapes]);
+    setShapes(next);
+    setSelectedShapeId(null);
+  };
+
+  const handleClear = () => {
+    pushState([]);
+    polyVerticesRef.current = [];
+    setSelectedShapeId(null);
+  };
+
+  // --- COLOR CONVERTERS ---
+  const hexToRgb = (hex) => {
+    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+    return result ? {
+      r: parseInt(result[1], 16),
+      g: parseInt(result[2], 16),
+      b: parseInt(result[3], 16)
+    } : { r: 0, g: 0, b: 0 };
+  };
+
+  const rgbToHex = (r, g, b) => {
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+  };
+
+  const hexToUint32 = (hex, alpha = 255) => {
+    const { r, g, b } = hexToRgb(hex);
+    return (alpha << 24) | (b << 16) | (g << 8) | r;
+  };
+
+  const getProcessedColorUint = (hexColor) => {
+    const grayAmt = grayscaleAmountRef.current;
+    let finalColor = hexColor;
+
+    if (grayAmt > 0) {
+      const { r, g, b } = hexToRgb(hexColor);
+      const gray = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+      const factor = grayAmt / 100;
+      const fr = Math.round(r + (gray - r) * factor);
+      const fg = Math.round(g + (gray - g) * factor);
+      const fb = Math.round(b + (gray - b) * factor);
+      finalColor = rgbToHex(fr, fg, fb);
+    }
+    return hexToUint32(finalColor);
+  };
+
+  // --- BOUNDING BOX & INTERACTIVE SELECT HANDLES ---
+  const getShapeBoundingBox = (shape) => {
+    if (shape.type === 'line') {
+      return {
+        x1: Math.min(shape.x1, shape.x2), y1: Math.min(shape.y1, shape.y2),
+        x2: Math.max(shape.x1, shape.x2), y2: Math.max(shape.y1, shape.y2)
+      };
+    } else if (shape.type === 'circle') {
+      return {
+        x1: shape.xc - shape.r, y1: shape.yc - shape.r,
+        x2: shape.xc + shape.r, y2: shape.yc + shape.r
+      };
+    } else if (shape.type === 'ellipse') {
+      return {
+        x1: shape.xc - shape.rx, y1: shape.yc - shape.ry,
+        x2: shape.xc + shape.rx, y2: shape.yc + shape.ry
+      };
+    } else if (shape.type === 'polygon') {
+      if (!shape.vertices || shape.vertices.length === 0) return null;
+      const xs = shape.vertices.map(v => v.x);
+      const ys = shape.vertices.map(v => v.y);
+      return {
+        x1: Math.min(...xs), y1: Math.min(...ys),
+        x2: Math.max(...xs), y2: Math.max(...ys)
+      };
+    }
+    return null;
+  };
+
+  const getShapeHandles = (shape) => {
+    const list = [];
+    const bbox = getShapeBoundingBox(shape);
+
+    // Canva Style Rotate Handle (Paling atas bounding box)
+    if (bbox) {
+      const xc = Math.round((bbox.x1 + bbox.x2) / 2);
+      list.push({ type: 'rotate_handle', x: xc, y: bbox.y1 - 5, isRotate: true });
+    }
+
+    if (shape.type === 'line') {
+      list.push({ type: 'x1_y1', x: shape.x1, y: shape.y1 });
+      list.push({ type: 'x2_y2', x: shape.x2, y: shape.y2 });
+    } else if (shape.type === 'circle') {
+      list.push({ type: 'xc_yc', x: shape.xc, y: shape.yc, isCenter: true });
+      list.push({ type: 'r_handle', x: shape.xc + shape.r, y: shape.yc });
+    } else if (shape.type === 'ellipse') {
+      list.push({ type: 'xc_yc', x: shape.xc, y: shape.yc, isCenter: true });
+      list.push({ type: 'rx_handle', x: shape.xc + shape.rx, y: shape.yc });
+      list.push({ type: 'ry_handle', x: shape.xc, y: shape.yc - shape.ry });
+    } else if (shape.type === 'polygon') {
+      shape.vertices.forEach((pt, idx) => {
+        list.push({ type: `vertex_${idx}`, x: pt.x, y: pt.y, idx });
+      });
+    }
+    return list;
+  };
+
+  // --- HARDWARE-ACCELERATED RASTERIZER ENGINE (32-BIT BUFFER DRAWING) ---
+  const renderCanvasDirectly = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const theme = canvasThemeRef.current;
+    const scale = gridScaleRef.current;
+    const w = canvasWidthRef.current;
+    const h = canvasHeightRef.current;
+    const localCols = Math.floor(w / scale);
+    const localRows = Math.floor(h / scale);
+
+    // 1. Buat ImageData Buffer & Uint32Array View
+    const imgData = ctx.createImageData(w, h);
+    const buf32 = new Uint32Array(imgData.data.buffer);
+
+    // Inisialisasi latar belakang berdasarkan tema (Photoshop Grid vs Solid)
+    let bgInt = 0xffffffff; // Light (White)
+    if (theme === 'dark') bgInt = 0xff160f0c; // Dark (#0c0f16)
+
+    if (theme === 'transparent') {
+      // Photoshop Grid (16x16 px checkerboard)
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const isEven = (Math.floor(x / 16) + Math.floor(y / 16)) % 2 === 0;
+          buf32[y * w + x] = isEven ? 0xffeaeaea : 0xffffffff;
+        }
+      }
+    } else {
+      buf32.fill(bgInt);
+    }
+
+    // Fungsi plot pixel langsung ke 32-bit buffer (Mendukung Grid Scale)
+    const plot32 = (gx, gy, colorInt) => {
+      if (gx >= 0 && gx < localCols && gy >= 0 && gy < localRows) {
+        if (scale === 1) {
+          buf32[gy * w + gx] = colorInt;
+        } else {
+          // Isi block berukuran scale x scale
+          for (let dy = 0; dy < scale; dy++) {
+            for (let dx = 0; dx < scale; dx++) {
+              const px = gx * scale + dx;
+              const py = gy * scale + dy;
+              if (px >= 0 && px < w && py >= 0 && py < h) {
+                buf32[py * w + px] = colorInt;
+              }
+            }
+          }
+        }
+      }
+    };
+
+    // Alur menggambar objek dengan efek Excalidraw Wiggle (Sketchy)
+    const rasterizeObject = (shape) => {
+      let points = [];
+      const colorInt = getProcessedColorUint(shape.color);
+      const isSketchy = sketchyModeRef.current;
+
+      if (shape.type === 'line') {
+        points = bresenhamLine(shape.x1, shape.y1, shape.x2, shape.y2);
+      } else if (shape.type === 'circle') {
+        points = midpointCircle(shape.xc, shape.yc, shape.r);
+      } else if (shape.type === 'ellipse') {
+        points = midpointEllipse(shape.xc, shape.yc, shape.rx, shape.ry);
+      } else if (shape.type === 'polygon') {
+        const v = shape.vertices;
+        if (v && v.length > 0) {
+          for (let i = 0; i < v.length; i++) {
+            const p1 = v[i];
+            const p2 = v[(i + 1) % v.length];
+            if (i < v.length - 1 || shape.closed) {
+              points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
+            }
+          }
+        }
+      }
+
+      const thickness = shape.thickness || 1;
+      const style = shape.lineType || 'solid';
+
+      points.forEach((pt, idx) => {
+        if (style === 'dashed' && Math.floor(idx / 4) % 2 === 1) return;
+        if (style === 'dotted' && idx % 4 !== 0) return;
+
+        let rx = pt.x;
+        let ry = pt.y;
+
+        if (isSketchy) {
+          // Excalidraw organic offset wiggles
+          const noise = Math.sin(idx * 0.7) * 0.52;
+          rx += Math.round(noise);
+          ry += Math.round(Math.cos(idx * 0.7) * 0.52);
+        }
+
+        const offset = Math.floor(thickness / 2);
+        for (let dx = -offset; dx <= offset; dx++) {
+          for (let dy = -offset; dy <= offset; dy++) {
+            plot32(rx + dx, ry + dy, colorInt);
+          }
+        }
+      });
+    };
+
+    // A. Gambar seluruh shapes
+    shapesRef.current.forEach(shape => {
+      if (shape.visible && shape.type !== 'flood' && shape.type !== 'boundary') {
+        rasterizeObject(shape);
+      }
+    });
+
+    // B. Gambar preview drag-drawing aktif
+    if (isDrawingRef.current && !activeHandleRef.current) {
+      const tool = activeToolRef.current;
+      const sColor = strokeColorRef.current;
+      const sWidth = lineWidthRef.current;
+      const sType = lineTypeRef.current;
+      const start = startPosRef.current;
+      const curr = currentPosRef.current;
+
+      let previewShape = null;
+
+      if (tool === 'line-bresenham') {
+        previewShape = { type: 'line', x1: start.x, y1: start.y, x2: curr.x, y2: curr.y, color: sColor, thickness: sWidth, lineType: sType };
+      } else if (tool === 'circle-midpoint') {
+        const r = Math.round(Math.hypot(curr.x - start.x, curr.y - start.y));
+        previewShape = { type: 'circle', xc: start.x, yc: start.y, r, color: sColor, thickness: sWidth, lineType: sType };
+      } else if (tool === 'ellipse-midpoint') {
+        const rx = Math.abs(curr.x - start.x);
+        const ry = Math.abs(curr.y - start.y);
+        previewShape = { type: 'ellipse', xc: start.x, yc: start.y, rx, ry, color: sColor, thickness: sWidth, lineType: sType };
+      } else if (tool === 'pencil') {
+        previewShape = { type: 'polygon', vertices: polyVerticesRef.current, closed: false, color: sColor, thickness: sWidth, lineType: sType };
+      }
+
+      if (previewShape) {
+        rasterizeObject(previewShape);
+      }
+    }
+
+    // Polygon preview vertices
+    if (activeToolRef.current === 'polygon' && polyVerticesRef.current.length > 0) {
+      const list = isDrawingRef.current ? [...polyVerticesRef.current, currentPosRef.current] : polyVerticesRef.current;
+      const previewShape = {
+        type: 'polygon', vertices: list, closed: false,
+        color: strokeColorRef.current, thickness: lineWidthRef.current, lineType: lineTypeRef.current
+      };
+      rasterizeObject(previewShape);
+    }
+
+    // C. Jalankan Flood Fills & Boundary Fills langsung pada 32-bit buffer (Waktu Eksekusi Microseconds!)
+    shapesRef.current.forEach(shape => {
+      if (shape.visible) {
+        if (shape.type === 'flood') {
+          run32FloodFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), w, h, scale, localCols, localRows);
+        } else if (shape.type === 'boundary') {
+          run32BoundaryFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), getProcessedColorUint(shape.boundaryColor), w, h, scale, localCols, localRows);
+        }
+      }
+    });
+
+    // 2. Upload Pixel Buffer ke Layar Kanvas (Satu Call Hardware-Accelerated!)
+    ctx.putImageData(imgData, 0, 0);
+
+    // 3. Render Garis Grid Overlay di atas canvas
+    if (showGridLines && scale >= 4) {
+      ctx.strokeStyle = theme === 'dark' ? 'rgba(255, 255, 255, 0.05)' : 'rgba(100, 116, 139, 0.08)';
+      ctx.lineWidth = 0.5;
+
+      for (let c = 0; c <= localCols; c++) {
+        ctx.beginPath(); ctx.moveTo(c * scale, 0); ctx.lineTo(c * scale, h); ctx.stroke();
+      }
+      for (let r = 0; r <= localRows; r++) {
+        ctx.beginPath(); ctx.moveTo(0, r * scale); ctx.lineTo(w, r * scale); ctx.stroke();
+      }
+    }
+
+    // 4. Render Bounding Box Seleksi & Handles (Figma / Canva style)
+    const targetShapeId = selectedShapeIdRef.current;
+    if (targetShapeId !== null) {
+      const target = shapesRef.current.find(s => s.id === targetShapeId);
+      if (target && target.visible) {
+        const bbox = getShapeBoundingBox(target);
+        
+        // A. Canva selection bounding outline
+        if (bbox) {
+          ctx.strokeStyle = '#8b5cf6'; // Canva purple
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+
+          const pad = 4;
+          const bx1 = bbox.x1 * scale - pad;
+          const by1 = bbox.y1 * scale - pad;
+          const bw = (bbox.x2 - bbox.x1) * scale + (pad * 2);
+          const bh = (bbox.y2 - bbox.y1) * scale + (pad * 2);
+
+          ctx.strokeRect(bx1, by1, bw, bh);
+          ctx.setLineDash([]);
+
+          // Draw line to rotate handle
+          const rxc = Math.round((bbox.x1 + bbox.x2) / 2) * scale + scale/2;
+          const r_hy = (bbox.y1 - 5) * scale + scale/2;
+          ctx.strokeStyle = '#8b5cf6';
+          ctx.beginPath();
+          ctx.moveTo(rxc, by1);
+          ctx.lineTo(rxc, r_hy);
+          ctx.stroke();
+        }
+
+        // B. Handles
+        const handles = getShapeHandles(target);
+        handles.forEach(handle => {
+          const hx = handle.x * scale + scale / 2;
+          const hy = handle.y * scale + scale / 2;
+
+          if (handle.isRotate) {
+            ctx.fillStyle = '#8b5cf6'; // Purple for rotate handle
+          } else if (handle.isCenter) {
+            ctx.fillStyle = '#f59e0b'; // Orange for pivot center
+          } else {
+            ctx.fillStyle = '#ffffff'; // White with purple border for resize handles
+          }
+
+          ctx.strokeStyle = '#8b5cf6';
+          ctx.lineWidth = 1.5;
+
+          ctx.beginPath();
+          ctx.arc(hx, hy, handle.isRotate ? 6 : 5, 0, 2 * Math.PI);
+          ctx.fill();
+          ctx.stroke();
+        });
+      }
+    }
+  };
+
+  // --- FLOOD FILL BFS PADA 32-BIT BUFFER ---
+  const run32FloodFill = (buf32, startX, startY, fillColorUint, w, h, scale, cols, rows) => {
+    // Map grid coordinate ke pixel coordinate di dalam buffer
+    const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
+    const setVal = (gx, gy, val) => {
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+        }
+      }
+    };
+
+    const targetVal = getVal(startX, startY);
+    if (targetVal === fillColorUint) return;
+
+    const queue = [startY * cols + startX];
+    const visited = new Uint8Array(cols * rows);
+    visited[startY * cols + startX] = 1;
+
+    while (queue.length > 0) {
+      const idx = queue.shift();
+      const cx = idx % cols;
+      const cy = Math.floor(idx / cols);
+
+      setVal(cx, cy, fillColorUint);
+
+      const dirs = [
+        [cx + 1, cy], [cx - 1, cy],
+        [cx, cy + 1], [cx, cy - 1]
+      ];
+
+      for (const [nx, ny] of dirs) {
+        if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+          const nIdx = ny * cols + nx;
+          if (visited[nIdx] === 0) {
+            visited[nIdx] = 1;
+            if (getVal(nx, ny) === targetVal) {
+              queue.push(nIdx);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  // --- BOUNDARY FILL BFS PADA 32-BIT BUFFER ---
+  const run32BoundaryFill = (buf32, startX, startY, fillColorUint, boundaryColorUint, w, h, scale, cols, rows) => {
+    const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
+    const setVal = (gx, gy, val) => {
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+        }
+      }
+    };
+
+    const currentVal = getVal(startX, startY);
+    if (currentVal === boundaryColorUint || currentVal === fillColorUint) return;
+
+    const queue = [startY * cols + startX];
+    const visited = new Uint8Array(cols * rows);
+    visited[startY * cols + startX] = 1;
+
+    while (queue.length > 0) {
+      const idx = queue.shift();
+      const cx = idx % cols;
+      const cy = Math.floor(idx / cols);
+
+      setVal(cx, cy, fillColorUint);
+
+      const dirs = [
+        [cx + 1, cy], [cx - 1, cy],
+        [cx, cy + 1], [cx, cy - 1]
+      ];
+
+      for (const [nx, ny] of dirs) {
+        if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+          const nIdx = ny * cols + nx;
+          if (visited[nIdx] === 0) {
+            visited[nIdx] = 1;
+            const color = getVal(nx, ny);
+            if (color !== boundaryColorUint && color !== fillColorUint) {
+              queue.push(nIdx);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  // --- CALCULATION OF PIVOT PIVOT ---
+  const getPivotPoint = (shape) => {
+    if (pivotMode === 'origin') return { x: 0, y: 0 };
+    if (pivotMode === 'custom') return { x: customPivotX, y: customPivotY };
+    if (!shape) return { x: Math.floor(cols / 2), y: Math.floor(rows / 2) };
+
+    if (shape.type === 'line') {
+      return { x: Math.round((shape.x1 + shape.x2) / 2), y: Math.round((shape.y1 + shape.y2) / 2) };
+    } else if (shape.type === 'circle') {
+      return { x: shape.xc, y: shape.yc };
+    } else if (shape.type === 'ellipse') {
+      return { x: shape.xc, y: shape.yc };
+    } else if (shape.type === 'polygon') {
+      const v = shape.vertices;
+      if (!v || v.length === 0) return { x: 0, y: 0 };
+      const sumX = v.reduce((sum, pt) => sum + pt.x, 0);
+      const sumY = v.reduce((sum, pt) => sum + pt.y, 0);
+      return { x: Math.round(sumX / v.length), y: Math.round(sumY / v.length) };
+    }
+    return { x: 0, y: 0 };
+  };
+
+  const transformShape = (shape, matrix) => {
+    const apply = (x, y) => {
+      const { x: nx, y: ny } = applyMatrixToPoint(matrix, x, y);
+      return { x: Math.round(nx), y: Math.round(ny) };
+    };
+
+    if (shape.type === 'line') {
+      const p1 = apply(shape.x1, shape.y1);
+      const p2 = apply(shape.x2, shape.y2);
+      return { ...shape, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    } else if (shape.type === 'circle') {
+      const center = apply(shape.xc, shape.yc);
+      const sVec = applyMatrixToPoint(matrix, shape.r, 0);
+      const originVec = applyMatrixToPoint(matrix, 0, 0);
+      const newRadius = Math.round(Math.hypot(sVec.x - originVec.x, sVec.y - originVec.y));
+      return { ...shape, xc: center.x, yc: center.y, r: Math.max(1, newRadius) };
+    } else if (shape.type === 'ellipse') {
+      const center = apply(shape.xc, shape.yc);
+      const rxVec = applyMatrixToPoint(matrix, shape.rx, 0);
+      const ryVec = applyMatrixToPoint(matrix, 0, shape.ry);
+      const originVec = applyMatrixToPoint(matrix, 0, 0);
+      const newRx = Math.round(Math.hypot(rxVec.x - originVec.x, rxVec.y - originVec.y));
+      const newRy = Math.round(Math.hypot(ryVec.x - originVec.x, ryVec.y - originVec.y));
+      return { ...shape, xc: center.x, yc: center.y, rx: Math.max(1, newRx), ry: Math.max(1, newRy) };
+    } else if (shape.type === 'polygon') {
+      const newVertices = shape.vertices.map(pt => apply(pt.x, pt.y));
+      return { ...shape, vertices: newVertices };
+    }
+    return shape;
+  };
+
+  const applyTransformation = (matrixType) => {
+    const targetShape = shapes.find(s => s.id === selectedShapeId);
+    const pivot = getPivotPoint(targetShape);
+
+    const tToOrigin = translationMatrix(-pivot.x, -pivot.y);
+    const tBack = translationMatrix(pivot.x, pivot.y);
+
+    let opMatrix = identityMatrix();
+
+    if (matrixType === 'translate') {
+      opMatrix = translationMatrix(parseFloat(tx), parseFloat(ty));
+    } else if (matrixType === 'rotate') {
+      opMatrix = rotationMatrix(parseFloat(rotationAngle));
+    } else if (matrixType === 'scale') {
+      opMatrix = scalingMatrix(parseFloat(sx), parseFloat(sy));
+    }
+
+    let finalMatrix = opMatrix;
+    if (matrixType !== 'translate') {
+      finalMatrix = multiplyMatrices(tBack, multiplyMatrices(opMatrix, tToOrigin));
+    }
+
+    const newShapes = shapes.map(shape => {
+      if (selectedShapeId === null || shape.id === selectedShapeId) {
+        if (!shape.locked) {
+          return transformShape(shape, finalMatrix);
+        }
+      }
+      return shape;
+    });
+
+    pushState(newShapes);
+  };
+
+  // --- CANVA MOUSE INTERACTION CONTROLLER ---
+  const handleMouseDown = (e) => {
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const scale = gridScaleRef.current;
+    let gx = Math.floor(mx / scale);
+    let gy = Math.floor(my / scale);
+
+    // Snap to grid
+    if (gridSnapRef.current) {
+      gx = Math.round(gx / 2) * 2;
+      gy = Math.round(gy / 2) * 2;
+    }
+
+    const tool = activeToolRef.current;
+    const sColor = strokeColorRef.current;
+    const sWidth = lineWidthRef.current;
+    const sType = lineTypeRef.current;
+
+    // 1. Flood Fills
+    if (tool === 'flood-fill') {
+      const newFill = { id: `fill-${Date.now()}`, name: 'Flood Fill', type: 'flood', x: gx, y: gy, color: sColor, visible: true, locked: false };
+      pushState([...shapes, newFill]);
+      return;
+    }
+
+    if (tool === 'boundary-fill') {
+      const newFill = { id: `boundary-${Date.now()}`, name: 'Boundary Fill', type: 'boundary', x: gx, y: gy, color: sColor, boundaryColor: sColor, visible: true, locked: false };
+      pushState([...shapes, newFill]);
+      return;
+    }
+
+    // 2. Select / Canva Drag / Canva Rotate Handles
+    if (tool === 'select') {
+      const targetId = selectedShapeIdRef.current;
+      const target = shapesRef.current.find(s => s.id === targetId);
+
+      // A. Check click on Canva Selection Handles
+      if (target && target.visible && !target.locked) {
+        const handles = getShapeHandles(target);
+        const clickedHandle = handles.find(h => Math.hypot(h.x - gx, h.y - gy) <= 1.8);
+        if (clickedHandle) {
+          activeHandleRef.current = clickedHandle;
+          draggedShapeRef.current = target;
+          dragStartShapeStateRef.current = JSON.parse(JSON.stringify(target));
+
+          if (clickedHandle.isRotate) {
+            // Start rotating drag
+            const center = getPivotPoint(target);
+            dragStartAngleRef.current = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
+          }
+
+          isDrawingRef.current = true;
+          return;
+        }
+      }
+
+      // B. Check Click body to translate drag shape
+      let clickedShape = null;
+      for (let i = shapesRef.current.length - 1; i >= 0; i--) {
+        const shape = shapesRef.current[i];
+        if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary') continue;
+
+        let points = [];
+        if (shape.type === 'line') points = bresenhamLine(shape.x1, shape.y1, shape.x2, shape.y2);
+        else if (shape.type === 'circle') points = midpointCircle(shape.xc, shape.yc, shape.r);
+        else if (shape.type === 'ellipse') points = midpointEllipse(shape.xc, shape.yc, shape.rx, shape.ry);
+        else if (shape.type === 'polygon') {
+          for (let j = 0; j < shape.vertices.length; j++) {
+            const p1 = shape.vertices[j];
+            const p2 = shape.vertices[(j + 1) % shape.vertices.length];
+            if (j < shape.vertices.length - 1 || shape.closed) {
+              points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
+            }
+          }
+        }
+
+        const isFound = points.some(pt => Math.round(pt.x) === gx && Math.round(pt.y) === gy);
+        if (isFound) {
+          clickedShape = shape;
+          break;
+        }
+      }
+
+      if (clickedShape) {
+        setSelectedShapeId(clickedShape.id);
+        selectedShapeIdRef.current = clickedShape.id;
+
+        draggedShapeRef.current = clickedShape;
+        dragStartGridPosRef.current = { x: gx, y: gy };
+        dragStartShapeStateRef.current = JSON.parse(JSON.stringify(clickedShape));
+        isDrawingRef.current = true;
+        renderCanvasDirectly();
+      } else {
+        setSelectedShapeId(null);
+        selectedShapeIdRef.current = null;
+        renderCanvasDirectly();
+      }
+      return;
+    }
+
+    // 3. Pencil sketch tool
+    if (tool === 'pencil') {
+      isDrawingRef.current = true;
+      polyVerticesRef.current = [{ x: gx, y: gy }];
+      return;
+    }
+
+    // 4. Drawing shapes
+    isDrawingRef.current = true;
+    startPosRef.current = { x: gx, y: gy };
+    currentPosRef.current = { x: gx, y: gy };
+  };
+
+  const handleMouseMove = (e) => {
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const scale = gridScaleRef.current;
+    let gx = Math.floor(mx / scale);
+    let gy = Math.floor(my / scale);
+
+    if (gridSnapRef.current) {
+      gx = Math.round(gx / 2) * 2;
+      gy = Math.round(gy / 2) * 2;
+    }
+
+    const mouseLabel = document.getElementById('status-mouse-coords');
+    if (mouseLabel) {
+      mouseLabel.innerText = `X: ${gx}, Y: ${gy}`;
+    }
+
+    currentPosRef.current = { x: gx, y: gy };
+
+    if (isDrawingRef.current) {
+      const activeHandle = activeHandleRef.current;
+      const draggedShape = draggedShapeRef.current;
+      const dragStartState = dragStartShapeStateRef.current;
+
+      // A. Resize & Rotate Bounding handles (Canva Style)
+      if (activeHandle && draggedShape && dragStartState) {
+        if (activeHandle.isRotate) {
+          // Math rotate
+          const center = getPivotPoint(draggedShape);
+          const angle = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
+          const dAngle = angle - dragStartAngleRef.current;
+
+          const matrix = multiplyMatrices(
+            translationMatrix(center.x, center.y),
+            multiplyMatrices(rotationMatrix(dAngle), translationMatrix(-center.x, -center.y))
+          );
+          
+          shapesRef.current = shapesRef.current.map(s => s.id === draggedShape.id ? transformShape(dragStartState, matrix) : s);
+          renderCanvasDirectly();
+          return;
+        }
+
+        // Handle scaling resize geometry w/ handle type checks
+        const type = activeHandle.type;
+        if (draggedShape.type === 'line') {
+          if (type === 'x1_y1') { draggedShape.x1 = gx; draggedShape.y1 = gy; }
+          else if (type === 'x2_y2') { draggedShape.x2 = gx; draggedShape.y2 = gy; }
+        } else if (draggedShape.type === 'circle') {
+          if (type === 'xc_yc') { draggedShape.xc = gx; draggedShape.yc = gy; }
+          else if (type === 'r_handle') {
+            draggedShape.r = Math.round(Math.hypot(gx - draggedShape.xc, gy - draggedShape.yc));
+          }
+        } else if (draggedShape.type === 'ellipse') {
+          if (type === 'xc_yc') { draggedShape.xc = gx; draggedShape.yc = gy; }
+          else if (type === 'rx_handle') { draggedShape.rx = Math.abs(gx - draggedShape.xc); }
+          else if (type === 'ry_handle') { draggedShape.ry = Math.abs(gy - draggedShape.yc); }
+        } else if (draggedShape.type === 'polygon') {
+          if (type.startsWith('vertex_')) {
+            draggedShape.vertices[activeHandle.idx] = { x: gx, y: gy };
+          }
+        }
+
+        shapesRef.current = shapesRef.current.map(s => s.id === draggedShape.id ? draggedShape : s);
+        renderCanvasDirectly();
+        return;
+      }
+
+      // B. Shape Body Translate Dragging (Canva Style)
+      if (draggedShape && dragStartState && activeToolRef.current === 'select') {
+        const start = dragStartGridPosRef.current;
+        const dx = gx - start.x;
+        const dy = gy - start.y;
+
+        const matrix = translationMatrix(dx, dy);
+        const translatedShape = transformShape(dragStartState, matrix);
+
+        shapesRef.current = shapesRef.current.map(s => s.id === draggedShape.id ? translatedShape : s);
+        renderCanvasDirectly();
+        return;
+      }
+
+      // C. Pencil Drawing
+      if (activeToolRef.current === 'pencil') {
+        const list = polyVerticesRef.current;
+        const last = list[list.length - 1];
+        if (!last || last.x !== gx || last.y !== gy) {
+          polyVerticesRef.current = [...list, { x: gx, y: gy }];
+        }
+        renderCanvasDirectly();
+        return;
+      }
+
+      renderCanvasDirectly();
+    }
+  };
+
+  const handleMouseUp = (e) => {
+    if (!isDrawingRef.current) return;
+
+    const scale = gridScaleRef.current;
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    let gx = Math.floor(mx / scale);
+    let gy = Math.floor(my / scale);
+
+    if (gridSnapRef.current) {
+      gx = Math.round(gx / 2) * 2;
+      gy = Math.round(gy / 2) * 2;
+    }
+
+    const start = startPosRef.current;
+    const tool = activeToolRef.current;
+    const sColor = strokeColorRef.current;
+    const sWidth = lineWidthRef.current;
+    const sType = lineTypeRef.current;
+
+    // A. Finish drag translations / resize morphs
+    if (draggedShapeRef.current || activeHandleRef.current) {
+      setShapes([...shapesRef.current]);
+      pushState([...shapesRef.current]);
+
+      draggedShapeRef.current = null;
+      dragStartShapeStateRef.current = null;
+      activeHandleRef.current = null;
+      isDrawingRef.current = false;
+      return;
+    }
+
+    // B. Save freehand pen draw
+    if (tool === 'pencil') {
+      const list = polyVerticesRef.current;
+      if (list.length >= 2) {
+        const id = `pencil-${Date.now()}`;
+        const newShape = {
+          id, name: `Freehand Sketch [${shapes.length + 1}]`,
+          type: 'polygon', vertices: list, closed: false,
+          color: sColor, thickness: sWidth, lineType: sType,
+          visible: true, locked: false
+        };
+        pushState([...shapes, newShape]);
+        setSelectedShapeId(id);
+      }
+      polyVerticesRef.current = [];
+      isDrawingRef.current = false;
+      renderCanvasDirectly();
+      return;
+    }
+
+    // C. Save normal primitives + expanded shapes (Rect, Triangle, Diamond, Arrow, Star, Heart)
+    let newShape = null;
+    const id = `shape-${Date.now()}`;
+
+    const x1 = Math.min(start.x, gx);
+    const y1 = Math.min(start.y, gy);
+    const x2 = Math.max(start.x, gx);
+    const y2 = Math.max(start.y, gy);
+    const xc = (x1 + x2) / 2;
+    const yc = (y1 + y2) / 2;
+    const W = x2 - x1;
+    const H = y2 - y1;
+
+    if (tool === 'line-bresenham') {
+      newShape = { id, name: `Garis [${shapes.length + 1}]`, type: 'line', x1: start.x, y1: start.y, x2: gx, y2: gy, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+    } else if (tool === 'circle-midpoint') {
+      const r = Math.round(Math.hypot(gx - start.x, gy - start.y));
+      newShape = { id, name: `Lingkaran [${shapes.length + 1}]`, type: 'circle', xc: start.x, yc: start.y, r, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+    } else if (tool === 'ellipse-midpoint') {
+      const rx = Math.abs(gx - start.x);
+      const ry = Math.abs(gy - start.y);
+      newShape = { id, name: `Elips [${shapes.length + 1}]`, type: 'ellipse', xc: start.x, yc: start.y, rx, ry, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+    } else if (tool === 'rect') {
+      newShape = {
+        id, name: `Kotak [${shapes.length + 1}]`, type: 'polygon',
+        vertices: [{ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }],
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+      };
+    } else if (tool === 'triangle') {
+      newShape = {
+        id, name: `Segitiga [${shapes.length + 1}]`, type: 'polygon',
+        vertices: [{ x: Math.round(xc), y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }],
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+      };
+    } else if (tool === 'diamond') {
+      newShape = {
+        id, name: `Belah Ketupat [${shapes.length + 1}]`, type: 'polygon',
+        vertices: [{ x: Math.round(xc), y: y1 }, { x: x2, y: Math.round(yc) }, { x: Math.round(xc), y: y2 }, { x: x1, y: Math.round(yc) }],
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+      };
+    } else if (tool === 'arrow') {
+      newShape = {
+        id, name: `Panah Kanan [${shapes.length + 1}]`, type: 'polygon',
+        vertices: [
+          { x: x1, y: Math.round(y1 + 0.35 * H) },
+          { x: Math.round(x1 + 0.6 * W), y: Math.round(y1 + 0.35 * H) },
+          { x: Math.round(x1 + 0.6 * W), y: y1 },
+          { x: x2, y: Math.round(yc) },
+          { x: Math.round(x1 + 0.6 * W), y: y2 },
+          { x: Math.round(x1 + 0.6 * W), y: Math.round(y1 + 0.65 * H) },
+          { x: x1, y: Math.round(y1 + 0.65 * H) }
+        ],
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+      };
+    } else if (tool === 'star') {
+      const v = [];
+      for (let i = 0; i < 10; i++) {
+        const theta = i * Math.PI / 5 - Math.PI / 2;
+        const rx = i % 2 === 0 ? W / 2 : W / 5;
+        const ry = i % 2 === 0 ? H / 2 : H / 5;
+        v.push({ x: Math.round(xc + rx * Math.cos(theta)), y: Math.round(yc + ry * Math.sin(theta)) });
+      }
+      newShape = { id, name: `Bintang [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+    } else if (tool === 'heart') {
+      const v = [];
+      for (let i = 0; i < 40; i++) {
+        const t = i * 2 * Math.PI / 40;
+        const hx = 16 * Math.sin(t) * Math.sin(t) * Math.sin(t);
+        const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+        v.push({ x: Math.round(xc + hx * (W / 32)), y: Math.round(yc + hy * (H / 29)) });
+      }
+      newShape = { id, name: `Jantung [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+    }
+
+    if (newShape) {
+      const updatedList = [...shapes, newShape];
+      pushState(updatedList);
+      setSelectedShapeId(id);
+    }
+
+    isDrawingRef.current = false;
+  };
+
+  const handleFinishPolygon = () => {
+    const list = polyVerticesRef.current;
+    if (list.length < 2) return;
+
+    const id = `poly-${Date.now()}`;
+    const newShape = {
+      id, name: `Polygon Bebas [${shapes.length + 1}]`, type: 'polygon', vertices: list, closed: true, color: strokeColor, thickness: lineWidth, lineType, visible: true, locked: false
+    };
+
+    pushState([...shapes, newShape]);
+    polyVerticesRef.current = [];
+    setSelectedShapeId(id);
+  };
+
+  // --- LAYER SORTING ACTIONS & DUP ---
+  const handleDuplicateShape = (id) => {
+    const target = shapes.find(s => s.id === id);
+    if (!target) return;
+    const id2 = `shape-${Date.now()}`;
+    const clone = JSON.parse(JSON.stringify(target));
+    clone.id = id2;
+    clone.name = `${target.name} (Copy)`;
+
+    // Offset sedikit
+    if (clone.type === 'line') {
+      clone.x1 += 3; clone.y1 += 3;
+      clone.x2 += 3; clone.y2 += 3;
+    } else if (clone.type === 'circle' || clone.type === 'ellipse') {
+      clone.xc += 3; clone.yc += 3;
+    } else if (clone.type === 'polygon') {
+      clone.vertices = clone.vertices.map(v => ({ x: v.x + 3, y: v.y + 3 }));
+    }
+
+    pushState([...shapes, clone]);
+    setSelectedShapeId(id2);
+  };
+
+  const moveLayerUp = (index) => {
+    if (index === shapes.length - 1) return;
+    const list = [...shapes];
+    const temp = list[index];
+    list[index] = list[index + 1];
+    list[index + 1] = temp;
+    pushState(list);
+  };
+
+  const moveLayerDown = (index) => {
+    if (index === 0) return;
+    const list = [...shapes];
+    const temp = list[index];
+    list[index] = list[index - 1];
+    list[index - 1] = temp;
+    pushState(list);
+  };
+
+  const toggleVisibility = (id) => {
+    const updated = shapes.map(s => s.id === id ? { ...s, visible: !s.visible } : s);
+    pushState(updated);
+  };
+
+  const toggleLock = (id) => {
+    const updated = shapes.map(s => s.id === id ? { ...s, locked: !s.locked } : s);
+    pushState(updated);
+  };
+
+  const handleDeleteShape = (id) => {
+    const updated = shapes.filter(s => s.id !== id);
+    pushState(updated);
+    if (selectedShapeId === id) setSelectedShapeId(null);
+  };
+
+  const handleRenameShape = (id, newName) => {
+    if (!newName.trim()) return;
+    const updated = shapes.map(s => s.id === id ? { ...s, name: newName } : s);
+    setShapes(updated);
+  };
+
+  // --- REPORT TEXT PRESETS BAB III ---
+  const DOCS = {
+    line: {
+      title: "Algoritma Pembentukan Garis (Bresenham)",
+      explanation: "Algoritma Bresenham menghitung koordinat piksel garis lurus dengan menggunakan aritmatika integer murni. Pendekatan ini sangat efisien karena menghindari pembagian atau perkalian float di loop utama. Parameter keputusan 'err' mengontrol langkah piksel berdasarkan kemiringan garis (dx dan dy).",
+      code: `function bresenhamLine(x1, y1, x2, y2) {
+  const points = [];
+  const dx = Math.abs(x2 - x1);
+  const dy = Math.abs(y2 - y1);
+  const sx = x1 < x2 ? 1 : -1;
+  const sy = y1 < y2 ? 1 : -1;
+  let err = dx - dy;
+
+  let x = x1;
+  let y = y1;
+
+  while (true) {
+    points.push({ x, y });
+    if (x === x2 && y === y2) break;
+    
+    const e2 = 2 * err;
+    if (e2 > -dy) {
+      err -= dy;
+      x += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+  return points;
+}`
+    },
+    circle: {
+      title: "Algoritma Midpoint Lingkaran & Elips",
+      explanation: "Algoritma Midpoint Lingkaran menentukan titik-titik kurva terdekat dari pusat lingkaran dengan menganalisis posisi relatif titik tengah terhadap kurva. Memanfaatkan 8-way symmetry, algoritma hanya perlu mengkalkulasi satu oktant pertama (x <= y) dan mereplikasikannya ke 7 kuadran lainnya.",
+      code: `function midpointCircle(xc, yc, r) {
+  const points = [];
+  let x = 0, y = r;
+  let p = 1 - r;
+
+  const plot8 = (xc, yc, x, y) => {
+    points.push({ x: xc + x, y: yc + y });
+    points.push({ x: xc - x, y: yc + y });
+    points.push({ x: xc + x, y: yc - y });
+    points.push({ x: xc - x, y: yc - y });
+    points.push({ x: xc + y, y: yc + x });
+    points.push({ x: xc - y, y: yc + x });
+    points.push({ x: xc + y, y: yc - x });
+    points.push({ x: xc - y, y: yc - x });
+  };
+
+  plot8(xc, yc, x, y);
+  while (x < y) {
+    x++;
+    if (p < 0) p += 2 * x + 1;
+    else {
+      y--;
+      p += 2 * (x - y) + 1;
+    }
+    plot8(xc, yc, x, y);
+  }
+  return points;
+}`
+    },
+    fill: {
+      title: "Algoritma Pewarnaan Area (Flood Fill)",
+      explanation: "Flood Fill mewarnai piksel bertetangga yang memiliki warna target awal yang sama. Diimplementasikan menggunakan struktur antrian (Queue BFS) untuk memproses piksel secara horizontal/vertikal (4-way adjacency). Struktur iteratif ini aman dari stack overflow dibandingkan rekursi langsung.",
+      code: `function floodFill(gridMap, startX, startY, fillColor) {
+  const targetColor = getCellColor(startX, startY);
+  if (targetColor === fillColor) return;
+
+  const queue = [[startX, startY]];
+  const visited = new Set([\`\${startX},\${startY}\`]);
+
+  while (queue.length > 0) {
+    const [cx, cy] = queue.shift();
+    setCellColor(cx, cy, fillColor);
+
+    const neighbors = [
+      [cx + 1, cy], [cx - 1, cy],
+      [cx, cy + 1], [cx, cy - 1]
+    ];
+
+    for (const [nx, ny] of neighbors) {
+      const key = \`\${nx},\${ny}\`;
+      if (!visited.has(key) && getCellColor(nx, ny) === targetColor) {
+        visited.add(key);
+        queue.push([nx, ny]);
+      }
+    }
+  }
+}`
+    },
+    matrix: {
+      title: "Transformasi Homogen 2D 3x3",
+      explanation: "Untuk melakukan transformasi gabungan (Translasi, Rotasi, Skala) tanpa kehilangan koordinat absolut, kita merepresentasikan titik 2D dalam bentuk homogen [x, y, 1]^T. Seluruh transformasi dilakukan melalui perkalian matriks 3x3 homogen.",
+      code: `// Translasi Matriks
+function translationMatrix(tx, ty) {
+  return [
+    [1, 0, tx],
+    [0, 1, ty],
+    [0, 0,  1]
+  ];
+}
+// Perkalian Matriks 3x3
+function multiply(A, B) {
+  const C = Array(3).fill(0).map(() => Array(3).fill(0));
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      C[i][j] = A[i][0]*B[0][j] + A[i][1]*B[1][j] + A[i][2]*B[2][j];
+    }
+  }
+  return C;
+}`
+    }
+  };
+
+  return (
+    <div className="app-container">
+      {/* 1. TOP OPTIONS BAR */}
+      <header className="app-header">
+        <div className="brand">
+          <div className="brand-logo">🎨</div>
+          <div className="brand-text">
+            <h1>VectorPaint 2D Desktop Pro</h1>
+            <p>120 FPS Byte Engine w/ Canva selections</p>
+          </div>
+        </div>
+
+        <div className="toolbar-group bg-dark-pill">
+          <button className="tool-btn-pill" onClick={handleUndo} disabled={undoStack.length === 0}>↩ Undo</button>
+          <button className="tool-btn-pill" onClick={handleRedo} disabled={redoStack.length === 0}>↪ Redo</button>
+          <div className="v-divider" />
+          <button className="tool-btn-pill danger" onClick={handleClear}>🧹 Clear</button>
+        </div>
+
+        <div className="toolbar-group bg-dark-pill">
+          <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Background:</label>
+          <select 
+            className="styled-select-compact" 
+            value={canvasTheme} 
+            onChange={(e) => setCanvasTheme(e.target.value)}
+          >
+            <option value="transparent">Photoshop (Grid)</option>
+            <option value="light">Light (White)</option>
+            <option value="dark">Dark (Navy)</option>
+          </select>
+        </div>
+
+        <div className="toolbar-group bg-dark-pill">
+          <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Resolusi:</label>
+          <select 
+            className="styled-select-compact" 
+            value={`${canvasWidth}x${canvasHeight}`} 
+            onChange={(e) => {
+              const [w, h] = e.target.value.split('x').map(Number);
+              setCanvasWidth(w);
+              setCanvasHeight(h);
+            }}
+          >
+            {RESOLUTIONS.map(res => (
+              <option key={`${res.w}x${res.h}`} value={`${res.w}x${res.h}`}>{res.name}</option>
+            ))}
+          </select>
+
+          <div className="v-divider" />
+
+          <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Grid Scale:</label>
+          <select 
+            className="styled-select-compact" 
+            value={gridScale} 
+            onChange={(e) => setGridScale(Number(e.target.value))}
+          >
+            <option value="1">1px (HiRes)</option>
+            <option value="2">2px</option>
+            <option value="4">4px</option>
+            <option value="8">8px</option>
+            <option value="12">12px</option>
+            <option value="16">16px</option>
+          </select>
+          
+          <button 
+            className={`tool-btn-pill ${showGridLines ? 'active' : ''}`}
+            onClick={() => setShowGridLines(!showGridLines)}
+            disabled={gridScale < 4}
+            title="Toggles helper lines (only for scale >= 4)"
+          >
+            🌐 Grid Lines
+          </button>
+        </div>
+
+        <div className="app-meta">
+          <span className="badge font-mono">120 FPS</span>
+          <span className="badge">Tugas Kelompok</span>
+        </div>
+      </header>
+
+      {/* 2. MAIN BODY */}
+      <div className="app-body">
+        
+        {/* A. FLOATING DOCK TOOLBOX (LEFT SIDE) */}
+        <div className="floating-toolbox" style={{ height: '540px', overflowY: 'auto', width: '64px' }}>
+          <button 
+            className={`toolbox-btn ${activeTool === 'select' ? 'active' : ''}`}
+            onClick={() => setActiveTool('select')}
+            title="Seleksi & Ubah Objek (Drag body atau seret Canva handles)"
+          >
+            <span>🔍</span>
+            <label>Pointer</label>
+          </button>
+
+          <button 
+            className={`toolbox-btn ${activeTool === 'pencil' ? 'active' : ''}`}
+            onClick={() => setActiveTool('pencil')}
+            title="Gambar Asal (Freehand Brush)"
+          >
+            <span>✏️</span>
+            <label>Pen</label>
+          </button>
+          
+          <div className="h-divider" />
+          
+          <button className={`toolbox-btn ${activeTool === 'line-bresenham' ? 'active' : ''}`} onClick={() => setActiveTool('line-bresenham')} title="Garis (Bresenham)">
+            <span>➖</span>
+            <label>Garis</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'circle-midpoint' ? 'active' : ''}`} onClick={() => setActiveTool('circle-midpoint')} title="Lingkaran (Midpoint)">
+            <span>⭕</span>
+            <label>Circle</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'ellipse-midpoint' ? 'active' : ''}`} onClick={() => setActiveTool('ellipse-midpoint')} title="Elips (Midpoint)">
+            <span>🥚</span>
+            <label>Elips</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'rect' ? 'active' : ''}`} onClick={() => setActiveTool('rect')} title="Kotak (4 sisi)">
+            <span>⬜</span>
+            <label>Kotak</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'triangle' ? 'active' : ''}`} onClick={() => setActiveTool('triangle')} title="Segitiga Isoseles">
+            <span>🔺</span>
+            <label>Segitiga</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'diamond' ? 'active' : ''}`} onClick={() => setActiveTool('diamond')} title="Belah Ketupat (Draw.io block)">
+            <span>💎</span>
+            <label>Diamond</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'arrow' ? 'active' : ''}`} onClick={() => setActiveTool('arrow')} title="Panah Kanan">
+            <span>➡️</span>
+            <label>Panah</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'star' ? 'active' : ''}`} onClick={() => setActiveTool('star')} title="Bintang 5-Titik">
+            <span>⭐</span>
+            <label>Bintang</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'heart' ? 'active' : ''}`} onClick={() => setActiveTool('heart')} title="Jantung Parametrik">
+            <span>❤️</span>
+            <label>Heart</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'polygon' ? 'active' : ''}`} onClick={() => setActiveTool('polygon')} title="Polygon Bebas">
+            <span>⬡</span>
+            <label>Poly</label>
+          </button>
+
+          <div className="h-divider" />
+
+          <button className={`toolbox-btn ${activeTool === 'flood-fill' ? 'active' : ''}`} onClick={() => setActiveTool('flood-fill')} title="Flood Fill">
+            <span>🪣</span>
+            <label>Flood</label>
+          </button>
+
+          <button className={`toolbox-btn ${activeTool === 'boundary-fill' ? 'active' : ''}`} onClick={() => setActiveTool('boundary-fill')} title="Boundary Fill">
+            <span>🎨</span>
+            <label>Bound</label>
+          </button>
+
+          {activeTool === 'polygon' && polyVerticesRef.current.length > 0 && (
+            <>
+              <div className="h-divider" />
+              <button className="toolbox-btn success" onClick={handleFinishPolygon} title="Simpan Polygon">
+                <span>✓</span>
+                <label>Simpan</label>
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* B. WORKSPACE KANVAS */}
+        <section className="workspace-area">
+          <div className="canvas-container">
+            <div className="canvas-wrapper">
+              <canvas
+                ref={canvasRef}
+                width={canvasWidth}
+                height={canvasHeight}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+              />
+              <div className="pixel-grid-layer" />
+            </div>
+          </div>
+
+          {/* STATUS FOOTER */}
+          <div className="status-bar">
+            <div>
+              Resolusi Kanvas: {canvasWidth}x{canvasHeight} | Grid: {cols}x{rows}
+            </div>
+            <div>
+              Koordinat Mouse: <span id="status-mouse-coords" className="status-coordinates font-mono">X: 0, Y: 0</span>
+            </div>
+          </div>
+        </section>
+
+        {/* C. INSPECTOR PANEL */}
+        <aside className="sidebar">
+          
+          {/* SEKSI 1: PROPERTIS ATRIBUT */}
+          <section className="panel-section">
+            <div className="panel-title">
+              <span>🎨</span> PROPERTIS ATRIBUT
+            </div>
+
+            {/* Excalidraw sketchy toggle */}
+            <div className="input-row inline" style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.03)', padding: '0.4rem 0.6rem', borderRadius: '0.25rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', fontSize: '0.8rem', color: '#e2e8f0' }}>
+                <input 
+                  type="checkbox" 
+                  checked={sketchyMode} 
+                  onChange={(e) => setSketchyMode(e.target.checked)}
+                  style={{ accentColor: '#8b5cf6', cursor: 'pointer' }}
+                />
+                ✏️ Excalidraw Style (Sketchy)
+              </label>
+            </div>
+
+            {/* Grid Snapping Toggle */}
+            <div className="input-row inline" style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.03)', padding: '0.4rem 0.6rem', borderRadius: '0.25rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', fontSize: '0.8rem', color: '#e2e8f0' }}>
+                <input 
+                  type="checkbox" 
+                  checked={gridSnap} 
+                  onChange={(e) => setGridSnap(e.target.checked)}
+                  style={{ accentColor: '#8b5cf6', cursor: 'pointer' }}
+                />
+                🧲 Snap ke Koordinat Grid (Draw.io)
+              </label>
+            </div>
+
+            {/* Warna stroke */}
+            <div className="input-row">
+              <label>Pilihan Warna (RGB)</label>
+              <div className="color-swatch-container">
+                {COLOR_PRESETS.map(c => (
+                  <div 
+                    key={c}
+                    className={`color-swatch ${strokeColor === c ? 'active' : ''}`}
+                    style={{ backgroundColor: c }}
+                    onClick={() => setStrokeColor(c)}
+                  />
+                ))}
+              </div>
+              <div className="color-inputs">
+                <input 
+                  type="color" 
+                  className="color-picker-btn"
+                  value={strokeColor} 
+                  onChange={(e) => setStrokeColor(e.target.value)} 
+                />
+                <input 
+                  type="text" 
+                  className="styled-input" 
+                  value={strokeColor.toUpperCase()} 
+                  onChange={(e) => setStrokeColor(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Slider Grayscale (Atribut Output) */}
+            <div className="input-row">
+              <label>Grayscale (Filter Warna): {grayscaleAmount}%</label>
+              <div className="range-slider">
+                <input 
+                  type="range" 
+                  min="0" 
+                  max="100" 
+                  value={grayscaleAmount}
+                  onChange={(e) => setGrayscaleAmount(Number(e.target.value))}
+                />
+                <span className="range-value">{grayscaleAmount}%</span>
+              </div>
+            </div>
+
+            {/* Ketebalan & Tipe Garis */}
+            <div className="grid-2col">
+              <div className="input-row">
+                <label>Tipe Garis</label>
+                <select 
+                  className="styled-select" 
+                  value={lineType} 
+                  onChange={(e) => setLineType(e.target.value)}
+                >
+                  <option value="solid">Solid (Utuh)</option>
+                  <option value="dashed">Dashed</option>
+                  <option value="dotted">Dotted</option>
+                </select>
+              </div>
+
+              <div className="input-row">
+                <label>Tebal Garis</label>
+                <div className="range-slider">
+                  <input 
+                    type="range" 
+                    min="1" 
+                    max="9" 
+                    step="2" 
+                    value={lineWidth} 
+                    onChange={(e) => setLineWidth(Number(e.target.value))}
+                  />
+                  <span className="range-value">{lineWidth}px</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* SEKSI 2: MATRIKS TRANSFORMAASI */}
+          <section className="panel-section">
+            <div className="panel-title">
+              <span>📐</span> MATRIKS TRANSFORMASI 2D
+            </div>
+
+            <div className="input-row">
+              <label>Pusat Pivot Transformasi</label>
+              <select 
+                className="styled-select" 
+                value={pivotMode} 
+                onChange={(e) => setPivotMode(e.target.value)}
+              >
+                <option value="center">Pusat Objek (Center)</option>
+                <option value="origin">Origin (0,0)</option>
+                <option value="custom">Koordinat Kustom</option>
+              </select>
+            </div>
+
+            {pivotMode === 'custom' && (
+              <div className="grid-2col input-row">
+                <div>
+                  <label>Pivot X</label>
+                  <input 
+                    type="number" 
+                    className="styled-input" 
+                    value={customPivotX}
+                    onChange={(e) => setCustomPivotX(Number(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <label>Pivot Y</label>
+                  <input 
+                    type="number" 
+                    className="styled-input" 
+                    value={customPivotY}
+                    onChange={(e) => setCustomPivotY(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Translasi */}
+            <div className="input-row">
+              <label>Translasi (Tx, Ty)</label>
+              <div className="grid-3col">
+                <input type="number" className="styled-input" value={tx} onChange={(e) => setTx(e.target.value)} />
+                <input type="number" className="styled-input" value={ty} onChange={(e) => setTy(e.target.value)} />
+                <button className="tool-btn" onClick={() => applyTransformation('translate')}>Apply</button>
+              </div>
+            </div>
+
+            {/* Rotasi */}
+            <div className="input-row">
+              <label>Rotasi (Derajat θ)</label>
+              <div className="grid-2col">
+                <input type="number" className="styled-input" value={rotationAngle} onChange={(e) => setRotationAngle(e.target.value)} />
+                <button className="tool-btn" onClick={() => applyTransformation('rotate')}>Apply Rot</button>
+              </div>
+            </div>
+
+            {/* Skala */}
+            <div className="input-row">
+              <label>Penskalaan (Sx, Sy)</label>
+              <div className="grid-3col">
+                <input type="number" step="0.1" className="styled-input" value={sx} onChange={(e) => setSx(e.target.value)} />
+                <input type="number" step="0.1" className="styled-input" value={sy} onChange={(e) => setSy(e.target.value)} />
+                <button className="tool-btn" onClick={() => applyTransformation('scale')}>Apply Sc</button>
+              </div>
+            </div>
+          </section>
+
+          {/* SEKSI 3: LAYERS / OBJECT LIST (DENGAN BRING FORWARD/SEND BACKWARD & DUPLICATE) */}
+          <section className="panel-section" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+            <div className="panel-title">
+              <span>📋</span> DAFTAR LAPISAN LAYERS ({shapes.length})
+            </div>
+            
+            <div className="object-list">
+              {shapes.map((s, idx) => (
+                <div 
+                  key={s.id} 
+                  className={`object-item ${selectedShapeId === s.id ? 'selected' : ''}`}
+                  onClick={() => setSelectedShapeId(s.id)}
+                >
+                  <div className="obj-info">
+                    {/* Visibilitas */}
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }} title="Tampilkan/Sembunyikan">
+                      {s.visible ? '👁️' : '🕶️'}
+                    </button>
+                    {/* Kunci */}
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleLock(s.id); }} title="Kunci Transformasi">
+                      {s.locked ? '🔒' : '🔓'}
+                    </button>
+                    <input 
+                      type="text" 
+                      className="styled-input-borderless"
+                      value={s.name} 
+                      onChange={(e) => handleRenameShape(s.id, e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                  </div>
+                  
+                  {/* Layer ordering / Clone / Delete */}
+                  <div style={{ display: 'flex', gap: '0.15rem' }}>
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerUp(idx); }} disabled={idx === shapes.length - 1} title="Bawa ke Atas (Render Terakhir)">
+                      🔼
+                    </button>
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerDown(idx); }} disabled={idx === 0} title="Kirim ke Bawah (Render Pertama)">
+                      🔽
+                    </button>
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDuplicateShape(s.id); }} title="Duplikat Layer">
+                      👯
+                    </button>
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDeleteShape(s.id); }} title="Hapus Layer">
+                      🗑️
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {shapes.length === 0 && (
+                <div style={{ padding: '0.75rem', textAlign: 'center', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  Belum ada objek. Gambar di kanvas.
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* SEKSI 4: ANIMASI ENGINE */}
+          <section className="panel-section">
+            <div className="panel-title">
+              <span>⚙️</span> ENGINE ANIMASI REAL-TIME
+            </div>
+            
+            <div className="input-row">
+              <label>Gaya Animasi</label>
+              <select className="styled-select" value={animationType} onChange={(e) => setAnimationType(e.target.value)}>
+                <option value="rotate">Spin (Object Center)</option>
+                <option value="orbit">Orbit (Canvas Center)</option>
+                <option value="pulse">Pulse (Denyut Skala)</option>
+                <option value="bounce">Bounce (Memantul)</option>
+              </select>
+            </div>
+
+            <div className="input-row">
+              <label>Kecepatan Animasi</label>
+              <div className="range-slider">
+                <input type="range" min="1" max="5" value={animationSpeed} onChange={(e) => setAnimationSpeed(Number(e.target.value))} />
+                <span className="range-value">{animationSpeed}x</span>
+              </div>
+            </div>
+
+            <button className={`play-btn ${isPlaying ? 'playing' : ''} action-btn-primary`} onClick={() => setIsPlaying(!isPlaying)}>
+              {isPlaying ? '⏸ Jeda Animasi' : '▶ Jalankan Animasi'}
+            </button>
+          </section>
+
+        </aside>
+
+        {/* D. LAPORAN DOCK PANEL */}
+        <aside className="sidebar" style={{ width: '380px', borderLeft: '1px solid var(--border-color)', borderRight: 'none' }}>
+          <div className="doc-tab">
+            <div className="panel-title" style={{ padding: '1rem 1rem 0.5rem 1rem', borderBottom: 'none' }}>
+              <span>📝</span> REFERENSI LAPORAN BAB III
+            </div>
+            
+            <nav className="doc-nav">
+              <button className={`doc-nav-item ${activeDocTab === 'line' ? 'active' : ''}`} onClick={() => setActiveDocTab('line')}>Garis</button>
+              <button className={`doc-nav-item ${activeDocTab === 'circle' ? 'active' : ''}`} onClick={() => setActiveDocTab('circle')}>Midpoint</button>
+              <button className={`doc-nav-item ${activeDocTab === 'fill' ? 'active' : ''}`} onClick={() => setActiveDocTab('fill')}>Flood</button>
+              <button className={`doc-nav-item ${activeDocTab === 'matrix' ? 'active' : ''}`} onClick={() => setActiveDocTab('matrix')}>Matriks</button>
+            </nav>
+
+            <div className="doc-content">
+              <div className="doc-section" style={{ gap: '0.75rem' }}>
+                <div className="doc-card">
+                  <h3>{DOCS[activeDocTab].title}</h3>
+                  <p style={{ fontSize: '0.8rem', lineHeight: '1.4' }}>{DOCS[activeDocTab].explanation}</p>
+                  <pre>
+                    <code>{DOCS[activeDocTab].code}</code>
+                  </pre>
+                </div>
+                
+                <div className="doc-card" style={{ background: 'rgba(139, 92, 246, 0.04)' }}>
+                  <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', margin: 0 }}>
+                    💡 Kode ini terintegrasi langsung pada modul <code style={{ color: 'white' }}>src/mathUtils.js</code> dalam proyek desktop Anda.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+      </div>
+    </div>
+  );
+}

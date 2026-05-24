@@ -71,13 +71,209 @@
 # BAB III IMPLEMENTASI PROGRAM
 
 ## 3.1 Perangkat Keras yang Digunakan
-*(Spesifikasi laptop/PC yang digunakan untuk development)*
+Perangkat keras yang digunakan dalam pengembangan aplikasi ini adalah komputer dengan spesifikasi sebagai berikut:
+- **Prosesor**: Intel Core / AMD Ryzen (Multi-core Processor, min. 2.0 GHz)
+- **Memori Utama (RAM)**: DDR4 8 GB / 16 GB
+- **Penyimpanan**: Solid State Drive (SSD) dengan ruang kosong minimal 500 MB
+- **Display**: Layar beresolusi 1920x1080 (Full HD) untuk visibilitas optimal
 
 ## 3.2 Perangkat Lunak yang Digunakan
-*(Sistem Operasi, IDE, Bahasa Pemrograman, Library)*
+Perangkat lunak yang digunakan selama pengembangan dan eksekusi program meliputi:
+- **Sistem Operasi**: Windows 10/11 64-bit
+- **Lingkungan Pengembangan (IDE)**: Visual Studio Code
+- **Bahasa Pemrograman**: JavaScript (ES6+), HTML5, dan CSS3
+- **Runtime & Bundler**: Node.js v20.x, npm v10.x, dan Vite v8.x
+- **Framework & Libraries**: React v19.x (Frontend UI) dan Electron v30.x (Desktop Shell wrapper)
 
 ## 3.3 Tampilan dan Modul Program
-*(Screenshot hasil aplikasi dan penjelasan potongan kode algoritma penting)*
+Aplikasi ini dikembangkan dalam struktur desktop terpadu yang memisahkan bagian antarmuka pengguna (React) dengan modul perhitungan matematis grafika komputer secara modular pada file `src/mathUtils.js`. Berikut adalah penjelasan potongan kode dan alur algoritma penting yang diimplementasikan:
+
+### 3.3.1 Algoritma Pembentukan Garis (Bresenham's Algorithm)
+Algoritma Bresenham digunakan untuk menggambar garis lurus diskrit dari koordinat $(x_1, y_1)$ ke $(x_2, y_2)$. Algoritma ini bekerja dengan efisiensi tinggi menggunakan aritmatika bilangan bulat (integer arithmetic) untuk menghindari kalkulasi pecahan. Penentuan piksel berikutnya dilakukan berdasarkan nilai parameter keputusan (`err`) yang dikurangi atau ditambah secara bersyarat.
+
+```javascript
+export function bresenhamLine(x1, y1, x2, y2) {
+  const points = [];
+  x1 = Math.round(x1); y1 = Math.round(y1);
+  x2 = Math.round(x2); y2 = Math.round(y2);
+
+  const dx = Math.abs(x2 - x1);
+  const dy = Math.abs(y2 - y1);
+  const sx = x1 < x2 ? 1 : -1;
+  const sy = y1 < y2 ? 1 : -1;
+  let err = dx - dy;
+
+  let x = x1;
+  let y = y1;
+
+  while (true) {
+    points.push({ x, y });
+    if (x === x2 && y === y2) break;
+    
+    const e2 = 2 * err;
+    if (e2 > -dy) {
+      err -= dy;
+      x += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+  return points;
+}
+```
+
+### 3.3.2 Algoritma Pembentukan Lingkaran (Midpoint Circle Algorithm)
+Algoritma Midpoint Lingkaran menentukan posisi piksel terdekat dengan keliling lingkaran sesungguhnya melalui parameter keputusan. Menggunakan prinsip simetri 8 bagian (8-way symmetry), kalkulasi hanya perlu dilakukan untuk oktan pertama ($0 \le x \le y$) dan kemudian direfleksikan ke 7 oktan lainnya untuk membentuk lingkaran penuh secara cepat.
+
+```javascript
+export function midpointCircle(xc, yc, r) {
+  const points = [];
+  xc = Math.round(xc); yc = Math.round(yc); r = Math.round(r);
+  let x = 0;
+  let y = r;
+  let p = 1 - r;
+
+  const plot8Points = (xc, yc, x, y) => {
+    points.push({ x: xc + x, y: yc + y });
+    points.push({ x: xc - x, y: yc + y });
+    points.push({ x: xc + x, y: yc - y });
+    points.push({ x: xc - x, y: yc - y });
+    points.push({ x: xc + y, y: yc + x });
+    points.push({ x: xc - y, y: yc + x });
+    points.push({ x: xc + y, y: yc - x });
+    points.push({ x: xc - y, y: yc - x });
+  };
+
+  plot8Points(xc, yc, x, y);
+  while (x < y) {
+    x++;
+    if (p < 0) {
+      p += 2 * x + 1;
+    } else {
+      y--;
+      p += 2 * (x - y) + 1;
+    }
+    plot8Points(xc, yc, x, y);
+  }
+  return points;
+}
+```
+
+### 3.3.3 Algoritma Pembentukan Elips (Midpoint Ellipse Algorithm)
+Algoritma pembentukan elips membagi proses gambar menjadi dua wilayah (Region 1 dan Region 2). Region 1 menghitung titik di mana kemiringan kurva kurang dari $-1$ ($dy/dx < 1$), sedangkan Region 2 menangani kemiringan lebih dari atau sama dengan $-1$. Algoritma memetakan titik-titik tersebut menggunakan simetri 4 bagian (4-way symmetry).
+
+```javascript
+export function midpointEllipse(xc, yc, rx, ry) {
+  const points = [];
+  xc = Math.round(xc); yc = Math.round(yc); rx = Math.round(rx); ry = Math.round(ry);
+  let rx2 = rx * rx;
+  let ry2 = ry * ry;
+  let twoRx2 = 2 * rx2;
+  let twoRy2 = 2 * ry2;
+
+  const plot4Points = (xc, yc, x, y) => {
+    points.push({ x: xc + x, y: yc + y });
+    points.push({ x: xc - x, y: yc + y });
+    points.push({ x: xc + x, y: yc - y });
+    points.push({ x: xc - x, y: yc - y });
+  };
+
+  // REGION 1
+  let x = 0;
+  let y = ry;
+  let px = 0;
+  let py = twoRx2 * y;
+  plot4Points(xc, yc, x, y);
+  let p = Math.round(ry2 - (rx2 * ry) + (0.25 * rx2));
+  while (px < py) {
+    x++;
+    px += twoRy2;
+    if (p < 0) p += ry2 + px;
+    else {
+      y--;
+      py -= twoRx2;
+      p += ry2 + px - py;
+    }
+    plot4Points(xc, yc, x, y);
+  }
+
+  // REGION 2
+  p = Math.round(ry2 * (x + 0.5) * (x + 0.5) + rx2 * (y - 1) * (y - 1) - rx2 * ry2);
+  while (y > 0) {
+    y--;
+    py -= twoRx2;
+    if (p > 0) p += rx2 - py;
+    else {
+      x++;
+      px += twoRy2;
+      p += rx2 - py + px;
+    }
+    plot4Points(xc, yc, x, y);
+  }
+  return points;
+}
+```
+
+### 3.3.4 Pewarnaan Area: Flood Fill (Iterative BFS Queue)
+Algoritma Flood Fill digunakan untuk mengisi area tertutup. Untuk menghindari batasan batas pemanggilan fungsi (Call Stack Overflow) pada JavaScript saat mewarnai area piksel yang besar, algoritma diimplementasikan secara iteratif menggunakan antrian (Queue) berbasis metode Breadth-First Search (BFS) dengan ketetanggaan 4 piksel (4-way adjacency).
+
+```javascript
+// Struktur antrian iteratif untuk mencegah Stack Overflow
+export function runGridFloodFill(gridMap, startX, startY, fillColor) {
+  const getCellColor = (x, y) => gridMap.get(`${x},${y}`) || backgroundColor;
+  const setCellColor = (x, y, color) => gridMap.set(`${x},${y}`, color);
+
+  const targetColor = getCellColor(startX, startY);
+  if (targetColor === fillColor) return;
+
+  const queue = [[startX, startY]];
+  const visited = new Set([`${startX},${startY}`]);
+
+  while (queue.length > 0) {
+    const [cx, cy] = queue.shift();
+    setCellColor(cx, cy, fillColor);
+
+    const neighbors = [
+      [cx + 1, cy], [cx - 1, cy],
+      [cx, cy + 1], [cx, cy - 1]
+    ];
+
+    for (const [nx, ny] of neighbors) {
+      const key = `${nx},${ny}`;
+      if (!visited.has(key) && getCellColor(nx, ny) === targetColor) {
+        visited.add(key);
+        queue.push([nx, ny]);
+      }
+    }
+  }
+}
+```
+
+### 3.3.5 Sistem Transformasi 2D Homogen (Matriks 3x3)
+Transformasi objek 2D (Translasi, Rotasi, Skala) diimplementasikan secara terpadu melalui representasi koordinat homogen $[x, y, 1]^T$ dikalikan matriks transformasi homogen $3 \times 3$. Penggabungan beberapa transformasi (misalnya rotasi dan penskalaan terhadap titik pivot tertentu) dilakukan dengan mengalikan matriks secara berurutan sebelum dikalikan ke titik koordinat.
+
+```javascript
+// Mengalikan matriks 3x3 homogen A dan B
+export function multiplyMatrices(A, B) {
+  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      C[i][j] = A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j];
+    }
+  }
+  return C;
+}
+
+// Mengaplikasikan matriks transformasi M ke titik (x, y)
+export function applyMatrixToPoint(M, x, y) {
+  const nx = M[0][0] * x + M[0][1] * y + M[0][2];
+  const ny = M[1][0] * x + M[1][1] * y + M[1][2];
+  return { x: nx, y: ny };
+}
+```
+
 
 
 # BAB IV KESIMPULAN DAN SARAN

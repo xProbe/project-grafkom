@@ -216,46 +216,146 @@ export function midpointEllipse(xc, yc, rx, ry) {
 }
 ```
 
-### 3.3.4 Pewarnaan Area: Flood Fill (Iterative BFS Queue)
-Algoritma Flood Fill digunakan untuk mengisi area tertutup. Untuk menghindari batasan batas pemanggilan fungsi (Call Stack Overflow) pada JavaScript saat mewarnai area piksel yang besar, algoritma diimplementasikan secara iteratif menggunakan antrian (Queue) berbasis metode Breadth-First Search (BFS) dengan ketetanggaan 4 piksel (4-way adjacency).
+### 3.3.4 Pewarnaan Area: Flood Fill & Boundary Fill dengan Pola Arsir (Hatch Fill)
+Algoritma Flood Fill dan Boundary Fill digunakan untuk mengisi area tertutup. Untuk mendapatkan performa tinggi (60-120 FPS) pada manipulasi piksel kanvas, algoritma diimplementasikan secara iteratif menggunakan struktur data antrian (Queue) berbasis *Breadth-First Search* (BFS) dengan ketetanggaan 4 piksel (*4-way adjacency*) langsung pada array penyangga 32-bit (`Uint32Array`).
+
+Selain mewarnai area secara penuh (solid), aplikasi ini mendukung pengarsiran (Hatch Fill) dengan memanfaatkan koordinat piksel $(gx, gy)$ relatif terhadap kisi-kisi (grid). Piksel hanya diwarnai jika memenuhi kriteria modulo tertentu, namun ekspansi antrian BFS tetap dilanjutkan ke seluruh tetangga untuk memastikan warna tidak bocor:
+1. **Arsir Diagonal**: `(gx + gy) % 4 === 0`
+2. **Arsir Horizontal**: `gy % 4 === 0`
+3. **Arsir Vertikal**: `gx % 4 === 0`
+4. **Arsir Silang (Cross Hatch)**: `(gx + gy) % 4 === 0 || (gx - gy) % 4 === 0`
+
+Berikut adalah potongan algoritma pengisian area pada buffer 32-bit:
 
 ```javascript
-// Struktur antrian iteratif untuk mencegah Stack Overflow
-export function runGridFloodFill(gridMap, startX, startY, fillColor) {
-  const getCellColor = (x, y) => gridMap.get(`${x},${y}`) || backgroundColor;
-  const setCellColor = (x, y, color) => gridMap.set(`${x},${y}`, color);
+// Algoritma Flood Fill BFS pada penyangga 32-bit dengan Pola Arsir
+const run32FloodFill = (buf32, startX, startY, fillColorUint, w, h, scale, cols, rows, hatchStyle) => {
+  const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
+  const setVal = (gx, gy, val) => {
+    let shouldPaint = true;
+    if (hatchStyle === 'diagonal') {
+      shouldPaint = (gx + gy) % 4 === 0;
+    } else if (hatchStyle === 'horizontal') {
+      shouldPaint = gy % 4 === 0;
+    } else if (hatchStyle === 'vertical') {
+      shouldPaint = gx % 4 === 0;
+    } else if (hatchStyle === 'cross') {
+      shouldPaint = (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0;
+    }
 
-  const targetColor = getCellColor(startX, startY);
-  if (targetColor === fillColor) return;
+    if (shouldPaint) {
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+        }
+      }
+    }
+  };
 
-  const queue = [[startX, startY]];
-  const visited = new Set([`${startX},${startY}`]);
+  const targetVal = getVal(startX, startY);
+  if (targetVal === fillColorUint) return;
+
+  const queue = [startY * cols + startX];
+  const visited = new Uint8Array(cols * rows);
+  visited[startY * cols + startX] = 1;
 
   while (queue.length > 0) {
-    const [cx, cy] = queue.shift();
-    setCellColor(cx, cy, fillColor);
+    const idx = queue.shift();
+    const cx = idx % cols;
+    const cy = Math.floor(idx / cols);
 
-    const neighbors = [
+    setVal(cx, cy, fillColorUint);
+
+    const dirs = [
       [cx + 1, cy], [cx - 1, cy],
       [cx, cy + 1], [cx, cy - 1]
     ];
 
-    for (const [nx, ny] of neighbors) {
-      const key = `${nx},${ny}`;
-      if (!visited.has(key) && getCellColor(nx, ny) === targetColor) {
-        visited.add(key);
-        queue.push([nx, ny]);
+    for (const [nx, ny] of dirs) {
+      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+        const nIdx = ny * cols + nx;
+        if (visited[nIdx] === 0) {
+          visited[nIdx] = 1;
+          if (getVal(nx, ny) === targetVal) {
+            queue.push(nIdx);
+          }
+        }
       }
     }
   }
-}
+};
 ```
 
 ### 3.3.5 Sistem Transformasi 2D Homogen (Matriks 3x3)
-Transformasi objek 2D (Translasi, Rotasi, Skala) diimplementasikan secara terpadu melalui representasi koordinat homogen $[x, y, 1]^T$ dikalikan matriks transformasi homogen $3 \times 3$. Penggabungan beberapa transformasi (misalnya rotasi dan penskalaan terhadap titik pivot tertentu) dilakukan dengan mengalikan matriks secara berurutan sebelum dikalikan ke titik koordinat.
+Transformasi objek 2D (Translasi, Rotasi, Penskalaan, Shearing, dan Pencerminan) diimplementasikan secara terpadu melalui representasi koordinat homogen $[x, y, 1]^T$ dikalikan matriks transformasi homogen $3 \times 3$. Penggabungan beberapa transformasi dilakukan dengan mengalikan matriks transformasi secara berurutan (komposisi matriks) sebelum diaplikasikan ke titik koordinat objek.
+
+1. **Translasi**: Memindahkan objek dengan pergeseran $t_x$ dan $t_y$.
+2. **Rotasi**: Memutar objek sebesar $\theta$ derajat berlawanan arah jarum jam.
+3. **Penskalaan (Scaling)**: Mengubah ukuran objek dengan faktor skala $s_x$ dan $s_y$.
+4. **Shearing (Kemiringan)**: Memiringkan bentuk geometri dengan faktor kemiringan horizontal $sh_x$ dan vertikal $sh_y$.
+5. **Reflection (Pencerminan)**: Mencerminkan bentuk objek terhadap sumbu X, Y, atau titik origin pusat.
+
+Berikut adalah potongan kode modul transformasi matriks 2D homogen:
 
 ```javascript
-// Mengalikan matriks 3x3 homogen A dan B
+// Menghasilkan Matriks Identitas 3x3
+export function identityMatrix() {
+  return [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1]
+  ];
+}
+
+// Menghasilkan Matriks Translasi 2D
+export function translationMatrix(tx, ty) {
+  return [
+    [1, 0, tx],
+    [0, 1, ty],
+    [0, 0,  1]
+  ];
+}
+
+// Menghasilkan Matriks Rotasi 2D (Sudut dalam derajat)
+export function rotationMatrix(degrees) {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return [
+    [cos, -sin, 0],
+    [sin,  cos, 0],
+    [0,    0,   1]
+  ];
+}
+
+// Menghasilkan Matriks Penskalaan (Scaling) 2D
+export function scalingMatrix(sx, sy) {
+  return [
+    [sx,  0, 0],
+    [ 0, sy, 0],
+    [ 0,  0, 1]
+  ];
+}
+
+// Menghasilkan Matriks Shearing (Kemiringan) 2D
+export function shearingMatrix(shx, shy) {
+  return [
+    [1, shx, 0],
+    [shy, 1, 0],
+    [0,   0, 1]
+  ];
+}
+
+// Menghasilkan Matriks Pencerminan (Reflection) 2D
+export function reflectionMatrix(refX, refY) {
+  return [
+    [refY ? -1 : 1, 0, 0],
+    [0, refX ? -1 : 1, 0],
+    [0, 0, 1]
+  ];
+}
+
+// Mengalikan dua matriks 3x3 (A x B)
 export function multiplyMatrices(A, B) {
   const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   for (let i = 0; i < 3; i++) {

@@ -381,3 +381,28 @@ export function applyMatrixToPoint(M, x, y) {
   const ny = M[1][0] * x + M[1][1] * y + M[1][2];
   return { x: nx, y: ny };
 }
+
+/**
+ * Menghasilkan Matriks Shearing (Kemiringan) 2D
+ * shx = faktor kemiringan horizontal, shy = faktor kemiringan vertikal
+ */
+export function shearingMatrix(shx, shy) {
+  return [
+    [1, shx, 0],
+    [shy, 1, 0],
+    [0,   0, 1]
+  ];
+}
+
+/**
+ * Menghasilkan Matriks Pencerminan (Reflection) 2D
+ * refX = cerminkan terhadap sumbu X (y' = -y)
+ * refY = cerminkan terhadap sumbu Y (x' = -x)
+ */
+export function reflectionMatrix(refX, refY) {
+  return [
+    [refY ? -1 : 1, 0, 0],
+    [0, refX ? -1 : 1, 0],
+    [0, 0, 1]
+  ];
+}

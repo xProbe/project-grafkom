@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   bresenhamLine,
   midpointCircle,
@@ -8,11 +8,161 @@ import {
   rotationMatrix,
   scalingMatrix,
   multiplyMatrices,
-  applyMatrixToPoint
+  applyMatrixToPoint,
+  shearingMatrix,
+  reflectionMatrix
 } from './mathUtils';
 
+// --- GEOMETRIC SHAPE TRANSFORMATION (APPLIES 3X3 HOMOGENEOUS MATRIX) ---
+function transformShape(shape, M) {
+  const clone = JSON.parse(JSON.stringify(shape));
+  if (shape.type === 'line') {
+    const p1 = applyMatrixToPoint(M, shape.x1, shape.y1);
+    const p2 = applyMatrixToPoint(M, shape.x2, shape.y2);
+    clone.x1 = Math.round(p1.x);
+    clone.y1 = Math.round(p1.y);
+    clone.x2 = Math.round(p2.x);
+    clone.y2 = Math.round(p2.y);
+  } else if (shape.type === 'circle') {
+    const pc = applyMatrixToPoint(M, shape.xc, shape.yc);
+    clone.xc = Math.round(pc.x);
+    clone.yc = Math.round(pc.y);
+    const pr = applyMatrixToPoint(M, shape.xc + shape.r, shape.yc);
+    clone.r = Math.round(Math.hypot(pr.x - pc.x, pr.y - pc.y));
+  } else if (shape.type === 'ellipse') {
+    const pc = applyMatrixToPoint(M, shape.xc, shape.yc);
+    clone.xc = Math.round(pc.x);
+    clone.yc = Math.round(pc.y);
+    const prx = applyMatrixToPoint(M, shape.xc + shape.rx, shape.yc);
+    const pry = applyMatrixToPoint(M, shape.xc, shape.yc + shape.ry);
+    clone.rx = Math.round(Math.hypot(prx.x - pc.x, prx.y - pc.y));
+    clone.ry = Math.round(Math.hypot(pry.x - pc.x, pry.y - pc.y));
+  } else if (shape.type === 'polygon') {
+    clone.vertices = shape.vertices.map(v => {
+      const pv = applyMatrixToPoint(M, v.x, v.y);
+      return { x: Math.round(pv.x), y: Math.round(pv.y) };
+    });
+  }
+  return clone;
+}
+
+// --- FLOOD FILL BFS ON 32-BIT Uint32Array BUFFER (WITH HATCH/ARSIR PATTERNS) ---
+const run32FloodFill = (buf32, startX, startY, fillColorUint, w, h, scale, cols, rows, hatchStyle) => {
+  const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
+  const setVal = (gx, gy, val) => {
+    let shouldPaint = true;
+    if (hatchStyle === 'diagonal') {
+      shouldPaint = (gx + gy) % 4 === 0;
+    } else if (hatchStyle === 'horizontal') {
+      shouldPaint = gy % 4 === 0;
+    } else if (hatchStyle === 'vertical') {
+      shouldPaint = gx % 4 === 0;
+    } else if (hatchStyle === 'cross') {
+      shouldPaint = (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0;
+    }
+
+    if (shouldPaint) {
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+        }
+      }
+    }
+  };
+
+  const targetVal = getVal(startX, startY);
+  if (targetVal === fillColorUint) return;
+
+  const queue = [startY * cols + startX];
+  const visited = new Uint8Array(cols * rows);
+  visited[startY * cols + startX] = 1;
+
+  while (queue.length > 0) {
+    const idx = queue.shift();
+    const cx = idx % cols;
+    const cy = Math.floor(idx / cols);
+
+    setVal(cx, cy, fillColorUint);
+
+    const dirs = [
+      [cx + 1, cy], [cx - 1, cy],
+      [cx, cy + 1], [cx, cy - 1]
+    ];
+
+    for (const [nx, ny] of dirs) {
+      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+        const nIdx = ny * cols + nx;
+        if (visited[nIdx] === 0) {
+          visited[nIdx] = 1;
+          if (getVal(nx, ny) === targetVal) {
+            queue.push(nIdx);
+          }
+        }
+      }
+    }
+  }
+};
+
+// --- BOUNDARY FILL BFS ON 32-BIT Uint32Array BUFFER (WITH HATCH/ARSIR PATTERNS) ---
+const run32BoundaryFill = (buf32, startX, startY, fillColorUint, boundaryColorUint, w, h, scale, cols, rows, hatchStyle) => {
+  const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
+  const setVal = (gx, gy, val) => {
+    let shouldPaint = true;
+    if (hatchStyle === 'diagonal') {
+      shouldPaint = (gx + gy) % 4 === 0;
+    } else if (hatchStyle === 'horizontal') {
+      shouldPaint = gy % 4 === 0;
+    } else if (hatchStyle === 'vertical') {
+      shouldPaint = gx % 4 === 0;
+    } else if (hatchStyle === 'cross') {
+      shouldPaint = (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0;
+    }
+
+    if (shouldPaint) {
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+        }
+      }
+    }
+  };
+
+  const currentVal = getVal(startX, startY);
+  if (currentVal === boundaryColorUint || currentVal === fillColorUint) return;
+
+  const queue = [startY * cols + startX];
+  const visited = new Uint8Array(cols * rows);
+  visited[startY * cols + startX] = 1;
+
+  while (queue.length > 0) {
+    const idx = queue.shift();
+    const cx = idx % cols;
+    const cy = Math.floor(idx / cols);
+
+    setVal(cx, cy, fillColorUint);
+
+    const dirs = [
+      [cx + 1, cy], [cx - 1, cy],
+      [cx, cy + 1], [cx, cy - 1]
+    ];
+
+    for (const [nx, ny] of dirs) {
+      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+        const nIdx = ny * cols + nx;
+        if (visited[nIdx] === 0) {
+          visited[nIdx] = 1;
+          const color = getVal(nx, ny);
+          if (color !== boundaryColorUint && color !== fillColorUint) {
+            queue.push(nIdx);
+          }
+        }
+      }
+    }
+  }
+};
+
 const COLOR_PRESETS = [
-  '#8b5cf6', // Purple (Canva Theme)
+  '#8b5cf6', // Canva Purple
   '#6366f1', // Indigo
   '#10b981', // Emerald
   '#3b82f6', // Blue
@@ -37,25 +187,34 @@ export default function App() {
   const [gridScale, setGridScale] = useState(8);
   const [showGridLines, setShowGridLines] = useState(true);
   const [canvasTheme, setCanvasTheme] = useState('transparent'); // light | dark | transparent
-  const [sketchyMode, setSketchyMode] = useState(false); // Excalidraw style wiggle
-  const [gridSnap, setGridSnap] = useState(false); // Snap to nearest grid coordinate
+  const [sketchyMode, setSketchyMode] = useState(false);
+  const [gridSnap, setGridSnap] = useState(false);
 
-  // --- ATRIBUT PRIMITIF DRAWING ---
+  // --- ATRIBUT PRIMITIF & KANVAS ---
   const [activeTool, setActiveTool] = useState('line-bresenham');
   const [strokeColor, setStrokeColor] = useState('#8b5cf6');
   const [lineWidth, setLineWidth] = useState(1);
   const [lineType, setLineType] = useState('solid'); // solid | dashed | dotted
   const [grayscaleAmount, setGrayscaleAmount] = useState(0);
 
-  // --- TRANSFORMAASI MANUAL ---
+  // --- ARSIR (HATCH STYLE) UNTUK FILL ---
+  const [hatchStyle, setHatchStyle] = useState('solid'); // solid | diagonal | horizontal | vertical | cross
+
+  // --- TRANSFORMAASI MANUAL & SHEAR ---
   const [tx, setTx] = useState(0);
   const [ty, setTy] = useState(0);
   const [rotationAngle, setRotationAngle] = useState(0);
   const [sx, setSx] = useState(1);
   const [sy, setSy] = useState(1);
+  const [shx, setShx] = useState(0);
+  const [shy, setShy] = useState(0);
   const [pivotMode, setPivotMode] = useState('center'); // center | origin | custom
   const [customPivotX, setCustomPivotX] = useState(0);
   const [customPivotY, setCustomPivotY] = useState(0);
+
+  // --- PENCERMINAN (REFLECTION PREVIEW) ---
+  const [reflectionAxis, setReflectionAxis] = useState('x'); // x | y | origin
+  const [showReflectionPreview, setShowReflectionPreview] = useState(false);
 
   // --- ENGINE ANIMASI ---
   const [isPlaying, setIsPlaying] = useState(false);
@@ -66,7 +225,7 @@ export default function App() {
   const [shapes, setShapes] = useState([
     {
       id: 'default-line-1',
-      name: 'Garis Sketsa Awal',
+      name: 'Garis Bresenham',
       type: 'line',
       x1: 15, y1: 15, x2: 45, y2: 35,
       color: '#8b5cf6', thickness: 2, lineType: 'solid',
@@ -81,14 +240,15 @@ export default function App() {
       visible: true, locked: false
     }
   ]);
+  const [polyLength, setPolyLength] = useState(0);
   const [selectedShapeId, setSelectedShapeId] = useState(null);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
-  // --- LAPORAN TAB ---
+  // --- TAB DOKUMEN ---
   const [activeDocTab, setActiveDocTab] = useState('line');
 
-  // --- PERFORMANCE REFS (BYPASS REACT LAG CYCLE) ---
+  // --- REFS UNTUK PERFORMANCE BYPASS ---
   const canvasRef = useRef(null);
   const shapesRef = useRef(shapes);
   const activeToolRef = useRef(activeTool);
@@ -118,6 +278,11 @@ export default function App() {
   // Handle drag-to-resize & drag-to-rotate (Canva style)
   const activeHandleRef = useRef(null);
   const dragStartAngleRef = useRef(0);
+
+  // Area selection refs
+  const isSelectingAreaRef = useRef(false);
+  const selectAreaStartRef = useRef({ x: 0, y: 0 });
+  const selectAreaCurrentRef = useRef({ x: 0, y: 0 });
 
   // Sync state ke Ref
   useEffect(() => { shapesRef.current = shapes; }, [shapes]);
@@ -165,6 +330,7 @@ export default function App() {
   const handleClear = () => {
     pushState([]);
     polyVerticesRef.current = [];
+    setPolyLength(0);
     setSelectedShapeId(null);
   };
 
@@ -232,11 +398,25 @@ export default function App() {
     return null;
   };
 
+  const getPivotPoint = (shape) => {
+    if (pivotMode === 'origin') {
+      return { x: 0, y: 0 };
+    }
+    if (pivotMode === 'custom') {
+      return { x: customPivotX, y: customPivotY };
+    }
+    const bbox = getShapeBoundingBox(shape);
+    if (!bbox) return { x: 0, y: 0 };
+    return {
+      x: Math.round((bbox.x1 + bbox.x2) / 2),
+      y: Math.round((bbox.y1 + bbox.y2) / 2)
+    };
+  };
+
   const getShapeHandles = (shape) => {
     const list = [];
     const bbox = getShapeBoundingBox(shape);
 
-    // Canva Style Rotate Handle (Paling atas bounding box)
     if (bbox) {
       const xc = Math.round((bbox.x1 + bbox.x2) / 2);
       list.push({ type: 'rotate_handle', x: xc, y: bbox.y1 - 5, isRotate: true });
@@ -260,6 +440,38 @@ export default function App() {
     return list;
   };
 
+  // --- METODE MATRIKS PENCERMINAN (REFLECTION) ---
+  const getReflectionMatrix = (shape, axis) => {
+    const canvasCenter = { x: Math.floor(cols / 2), y: Math.floor(rows / 2) };
+    // Lakukan pencerminan terhadap Pusat Kanvas (atau center shape agar nampak previewnya di seberang)
+    const px = canvasCenter.x;
+    const py = canvasCenter.y;
+
+    const tToOrigin = translationMatrix(-px, -py);
+    const tBack = translationMatrix(px, py);
+
+    // axis === 'x': Mirror vertikal (sumbu X, Y dibalik), axis === 'y': Mirror horizontal (sumbu Y, X dibalik)
+    const refX = axis === 'x';
+    const refY = axis === 'y' || axis === 'origin';
+    const ref = reflectionMatrix(refX, refY);
+
+    return multiplyMatrices(tBack, multiplyMatrices(ref, tToOrigin));
+  };
+
+  const handleConfirmReflection = () => {
+    const target = shapes.find(s => s.id === selectedShapeId);
+    if (!target) return;
+
+    const matrix = getReflectionMatrix(target, reflectionAxis);
+    const reflected = transformShape(target, matrix);
+    reflected.id = `shape-${Date.now()}`;
+    reflected.name = `${target.name} (Cermin Sumbu ${reflectionAxis.toUpperCase()})`;
+
+    pushState([...shapes, reflected]);
+    setSelectedShapeId(reflected.id);
+    setShowReflectionPreview(false);
+  };
+
   // --- HARDWARE-ACCELERATED RASTERIZER ENGINE (32-BIT BUFFER DRAWING) ---
   const renderCanvasDirectly = () => {
     const canvas = canvasRef.current;
@@ -276,12 +488,10 @@ export default function App() {
     const imgData = ctx.createImageData(w, h);
     const buf32 = new Uint32Array(imgData.data.buffer);
 
-    // Inisialisasi latar belakang berdasarkan tema (Photoshop Grid vs Solid)
-    let bgInt = 0xffffffff; // Light (White)
-    if (theme === 'dark') bgInt = 0xff160f0c; // Dark (#0c0f16)
+    let bgInt = 0xffffffff; 
+    if (theme === 'dark') bgInt = 0xff160f0c; 
 
     if (theme === 'transparent') {
-      // Photoshop Grid (16x16 px checkerboard)
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           const isEven = (Math.floor(x / 16) + Math.floor(y / 16)) % 2 === 0;
@@ -292,30 +502,23 @@ export default function App() {
       buf32.fill(bgInt);
     }
 
-    // Fungsi plot pixel langsung ke 32-bit buffer (Mendukung Grid Scale)
     const plot32 = (gx, gy, colorInt) => {
       if (gx >= 0 && gx < localCols && gy >= 0 && gy < localRows) {
         if (scale === 1) {
           buf32[gy * w + gx] = colorInt;
         } else {
-          // Isi block berukuran scale x scale
           for (let dy = 0; dy < scale; dy++) {
             for (let dx = 0; dx < scale; dx++) {
-              const px = gx * scale + dx;
-              const py = gy * scale + dy;
-              if (px >= 0 && px < w && py >= 0 && py < h) {
-                buf32[py * w + px] = colorInt;
-              }
+              buf32[(gy * scale + dy) * w + (gx * scale + dx)] = colorInt;
             }
           }
         }
       }
     };
 
-    // Alur menggambar objek dengan efek Excalidraw Wiggle (Sketchy)
-    const rasterizeObject = (shape) => {
+    const rasterizeObject = (shape, customColor = null, customLineType = null) => {
       let points = [];
-      const colorInt = getProcessedColorUint(shape.color);
+      const colorInt = customColor !== null ? customColor : getProcessedColorUint(shape.color);
       const isSketchy = sketchyModeRef.current;
 
       if (shape.type === 'line') {
@@ -338,7 +541,7 @@ export default function App() {
       }
 
       const thickness = shape.thickness || 1;
-      const style = shape.lineType || 'solid';
+      const style = customLineType !== null ? customLineType : (shape.lineType || 'solid');
 
       points.forEach((pt, idx) => {
         if (style === 'dashed' && Math.floor(idx / 4) % 2 === 1) return;
@@ -348,7 +551,6 @@ export default function App() {
         let ry = pt.y;
 
         if (isSketchy) {
-          // Excalidraw organic offset wiggles
           const noise = Math.sin(idx * 0.7) * 0.52;
           rx += Math.round(noise);
           ry += Math.round(Math.cos(idx * 0.7) * 0.52);
@@ -399,7 +601,7 @@ export default function App() {
       }
     }
 
-    // Polygon preview vertices
+    // Polygon preview
     if (activeToolRef.current === 'polygon' && polyVerticesRef.current.length > 0) {
       const list = isDrawingRef.current ? [...polyVerticesRef.current, currentPosRef.current] : polyVerticesRef.current;
       const previewShape = {
@@ -409,21 +611,53 @@ export default function App() {
       rasterizeObject(previewShape);
     }
 
-    // C. Jalankan Flood Fills & Boundary Fills langsung pada 32-bit buffer (Waktu Eksekusi Microseconds!)
+    // C. Gambar PREVIEW PENCERMINAN (REFLECTION LIVE PREVIEW - Dotted/Orange)
+    if (showReflectionPreview && selectedShapeIdRef.current !== null) {
+      const target = shapesRef.current.find(s => s.id === selectedShapeIdRef.current);
+      if (target && target.visible && target.type !== 'flood' && target.type !== 'boundary') {
+        const matrix = getReflectionMatrix(target, reflectionAxis);
+        const reflected = transformShape(target, matrix);
+        // Gambar preview cermin dengan warna ORANGE (#f59e0b) dan garis DOTS
+        rasterizeObject(reflected, hexToUint32('#f59e0b'), 'dotted');
+      }
+    }
+
+    // D. Jalankan Flood Fills & Boundary Fills langsung pada 32-bit buffer (Mendukung Arsir / Hatching!)
     shapesRef.current.forEach(shape => {
       if (shape.visible) {
+        const hStyle = shape.hatchStyle || 'solid';
         if (shape.type === 'flood') {
-          run32FloodFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), w, h, scale, localCols, localRows);
+          run32FloodFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), w, h, scale, localCols, localRows, hStyle);
         } else if (shape.type === 'boundary') {
-          run32BoundaryFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), getProcessedColorUint(shape.boundaryColor), w, h, scale, localCols, localRows);
+          run32BoundaryFill(buf32, shape.x, shape.y, getProcessedColorUint(shape.color), getProcessedColorUint(shape.boundaryColor), w, h, scale, localCols, localRows, hStyle);
         }
       }
     });
 
-    // 2. Upload Pixel Buffer ke Layar Kanvas (Satu Call Hardware-Accelerated!)
     ctx.putImageData(imgData, 0, 0);
 
-    // 3. Render Garis Grid Overlay di atas canvas
+    // Draw selection area box if active
+    if (isSelectingAreaRef.current) {
+      const start = selectAreaStartRef.current;
+      const curr = selectAreaCurrentRef.current;
+      const px1 = Math.min(start.x, curr.x) * scale;
+      const py1 = Math.min(start.y, curr.y) * scale;
+      const px2 = Math.max(start.x, curr.x) * scale;
+      const py2 = Math.max(start.y, curr.y) * scale;
+      const pw = px2 - px1;
+      const ph = py2 - py1;
+
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(px1, py1, pw, ph);
+
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.15)';
+      ctx.fillRect(px1, py1, pw, ph);
+      ctx.setLineDash([]);
+    }
+
+    // Garis Grid
     if (showGridLines && scale >= 4) {
       ctx.strokeStyle = theme === 'dark' ? 'rgba(255, 255, 255, 0.05)' : 'rgba(100, 116, 139, 0.08)';
       ctx.lineWidth = 0.5;
@@ -436,16 +670,15 @@ export default function App() {
       }
     }
 
-    // 4. Render Bounding Box Seleksi & Handles (Figma / Canva style)
+    // Bounding Box
     const targetShapeId = selectedShapeIdRef.current;
     if (targetShapeId !== null) {
       const target = shapesRef.current.find(s => s.id === targetShapeId);
       if (target && target.visible) {
         const bbox = getShapeBoundingBox(target);
         
-        // A. Canva selection bounding outline
         if (bbox) {
-          ctx.strokeStyle = '#8b5cf6'; // Canva purple
+          ctx.strokeStyle = '#8b5cf6'; 
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 3]);
 
@@ -458,7 +691,6 @@ export default function App() {
           ctx.strokeRect(bx1, by1, bw, bh);
           ctx.setLineDash([]);
 
-          // Draw line to rotate handle
           const rxc = Math.round((bbox.x1 + bbox.x2) / 2) * scale + scale/2;
           const r_hy = (bbox.y1 - 5) * scale + scale/2;
           ctx.strokeStyle = '#8b5cf6';
@@ -468,18 +700,17 @@ export default function App() {
           ctx.stroke();
         }
 
-        // B. Handles
         const handles = getShapeHandles(target);
         handles.forEach(handle => {
           const hx = handle.x * scale + scale / 2;
           const hy = handle.y * scale + scale / 2;
 
           if (handle.isRotate) {
-            ctx.fillStyle = '#8b5cf6'; // Purple for rotate handle
+            ctx.fillStyle = '#8b5cf6'; 
           } else if (handle.isCenter) {
-            ctx.fillStyle = '#f59e0b'; // Orange for pivot center
+            ctx.fillStyle = '#f59e0b'; 
           } else {
-            ctx.fillStyle = '#ffffff'; // White with purple border for resize handles
+            ctx.fillStyle = '#ffffff'; 
           }
 
           ctx.strokeStyle = '#8b5cf6';
@@ -494,184 +725,65 @@ export default function App() {
     }
   };
 
-  // --- FLOOD FILL BFS PADA 32-BIT BUFFER ---
-  const run32FloodFill = (buf32, startX, startY, fillColorUint, w, h, scale, cols, rows) => {
-    // Map grid coordinate ke pixel coordinate di dalam buffer
-    const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
-    const setVal = (gx, gy, val) => {
-      for (let dy = 0; dy < scale; dy++) {
-        for (let dx = 0; dx < scale; dx++) {
-          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
+  useEffect(() => {
+    renderCanvasDirectly();
+  }, [shapes, canvasWidth, canvasHeight, gridScale, showGridLines, grayscaleAmount, selectedShapeId, pivotMode, customPivotX, customPivotY, showReflectionPreview, reflectionAxis, canvasTheme]);
+
+
+
+  // --- ENGINE ANIMASI ---
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let animId;
+    let t = 0;
+
+    const loop = () => {
+      t += 0.05 * animationSpeed;
+      const speed = animationSpeed;
+
+      shapesRef.current = shapesRef.current.map(shape => {
+        if (selectedShapeIdRef.current !== null && shape.id !== selectedShapeIdRef.current) return shape;
+        if (shape.locked) return shape;
+
+        const pivot = getPivotPoint(shape);
+        let matrix = identityMatrix();
+
+        if (animationType === 'rotate') {
+          const rot = rotationMatrix(1.8 * speed);
+          matrix = multiplyMatrices(translationMatrix(pivot.x, pivot.y), 
+                   multiplyMatrices(rot, translationMatrix(-pivot.x, -pivot.y)));
+        } else if (animationType === 'orbit') {
+          const canvasCenter = { x: Math.floor(cols / 2), y: Math.floor(rows / 2) };
+          const rot = rotationMatrix(1.2 * speed);
+          matrix = multiplyMatrices(translationMatrix(canvasCenter.x, canvasCenter.y), 
+                   multiplyMatrices(rot, translationMatrix(-canvasCenter.x, -canvasCenter.y)));
+        } else if (animationType === 'pulse') {
+          const deltaFactor = 1 + 0.008 * Math.cos(t) * speed;
+          const deltaSc = scalingMatrix(deltaFactor, deltaFactor);
+          matrix = multiplyMatrices(translationMatrix(pivot.x, pivot.y), 
+                   multiplyMatrices(deltaSc, translationMatrix(-pivot.x, -pivot.y)));
+        } else if (animationType === 'bounce') {
+          const dx = Math.sin(t) * speed * 0.6;
+          const dy = Math.cos(t) * speed * 0.6;
+          matrix = translationMatrix(dx, dy);
         }
-      }
+
+        return transformShape(shape, matrix);
+      });
+
+      renderCanvasDirectly();
+      animId = requestAnimationFrame(loop);
     };
 
-    const targetVal = getVal(startX, startY);
-    if (targetVal === fillColorUint) return;
-
-    const queue = [startY * cols + startX];
-    const visited = new Uint8Array(cols * rows);
-    visited[startY * cols + startX] = 1;
-
-    while (queue.length > 0) {
-      const idx = queue.shift();
-      const cx = idx % cols;
-      const cy = Math.floor(idx / cols);
-
-      setVal(cx, cy, fillColorUint);
-
-      const dirs = [
-        [cx + 1, cy], [cx - 1, cy],
-        [cx, cy + 1], [cx, cy - 1]
-      ];
-
-      for (const [nx, ny] of dirs) {
-        if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
-          const nIdx = ny * cols + nx;
-          if (visited[nIdx] === 0) {
-            visited[nIdx] = 1;
-            if (getVal(nx, ny) === targetVal) {
-              queue.push(nIdx);
-            }
-          }
-        }
-      }
-    }
-  };
-
-  // --- BOUNDARY FILL BFS PADA 32-BIT BUFFER ---
-  const run32BoundaryFill = (buf32, startX, startY, fillColorUint, boundaryColorUint, w, h, scale, cols, rows) => {
-    const getVal = (gx, gy) => buf32[(gy * scale) * w + (gx * scale)];
-    const setVal = (gx, gy, val) => {
-      for (let dy = 0; dy < scale; dy++) {
-        for (let dx = 0; dx < scale; dx++) {
-          buf32[(gy * scale + dy) * w + (gx * scale + dx)] = val;
-        }
-      }
+    animId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(animId);
+      setShapes([...shapesRef.current]);
     };
+  }, [isPlaying, animationType, animationSpeed]);
 
-    const currentVal = getVal(startX, startY);
-    if (currentVal === boundaryColorUint || currentVal === fillColorUint) return;
-
-    const queue = [startY * cols + startX];
-    const visited = new Uint8Array(cols * rows);
-    visited[startY * cols + startX] = 1;
-
-    while (queue.length > 0) {
-      const idx = queue.shift();
-      const cx = idx % cols;
-      const cy = Math.floor(idx / cols);
-
-      setVal(cx, cy, fillColorUint);
-
-      const dirs = [
-        [cx + 1, cy], [cx - 1, cy],
-        [cx, cy + 1], [cx, cy - 1]
-      ];
-
-      for (const [nx, ny] of dirs) {
-        if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
-          const nIdx = ny * cols + nx;
-          if (visited[nIdx] === 0) {
-            visited[nIdx] = 1;
-            const color = getVal(nx, ny);
-            if (color !== boundaryColorUint && color !== fillColorUint) {
-              queue.push(nIdx);
-            }
-          }
-        }
-      }
-    }
-  };
-
-  // --- CALCULATION OF PIVOT PIVOT ---
-  const getPivotPoint = (shape) => {
-    if (pivotMode === 'origin') return { x: 0, y: 0 };
-    if (pivotMode === 'custom') return { x: customPivotX, y: customPivotY };
-    if (!shape) return { x: Math.floor(cols / 2), y: Math.floor(rows / 2) };
-
-    if (shape.type === 'line') {
-      return { x: Math.round((shape.x1 + shape.x2) / 2), y: Math.round((shape.y1 + shape.y2) / 2) };
-    } else if (shape.type === 'circle') {
-      return { x: shape.xc, y: shape.yc };
-    } else if (shape.type === 'ellipse') {
-      return { x: shape.xc, y: shape.yc };
-    } else if (shape.type === 'polygon') {
-      const v = shape.vertices;
-      if (!v || v.length === 0) return { x: 0, y: 0 };
-      const sumX = v.reduce((sum, pt) => sum + pt.x, 0);
-      const sumY = v.reduce((sum, pt) => sum + pt.y, 0);
-      return { x: Math.round(sumX / v.length), y: Math.round(sumY / v.length) };
-    }
-    return { x: 0, y: 0 };
-  };
-
-  const transformShape = (shape, matrix) => {
-    const apply = (x, y) => {
-      const { x: nx, y: ny } = applyMatrixToPoint(matrix, x, y);
-      return { x: Math.round(nx), y: Math.round(ny) };
-    };
-
-    if (shape.type === 'line') {
-      const p1 = apply(shape.x1, shape.y1);
-      const p2 = apply(shape.x2, shape.y2);
-      return { ...shape, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-    } else if (shape.type === 'circle') {
-      const center = apply(shape.xc, shape.yc);
-      const sVec = applyMatrixToPoint(matrix, shape.r, 0);
-      const originVec = applyMatrixToPoint(matrix, 0, 0);
-      const newRadius = Math.round(Math.hypot(sVec.x - originVec.x, sVec.y - originVec.y));
-      return { ...shape, xc: center.x, yc: center.y, r: Math.max(1, newRadius) };
-    } else if (shape.type === 'ellipse') {
-      const center = apply(shape.xc, shape.yc);
-      const rxVec = applyMatrixToPoint(matrix, shape.rx, 0);
-      const ryVec = applyMatrixToPoint(matrix, 0, shape.ry);
-      const originVec = applyMatrixToPoint(matrix, 0, 0);
-      const newRx = Math.round(Math.hypot(rxVec.x - originVec.x, rxVec.y - originVec.y));
-      const newRy = Math.round(Math.hypot(ryVec.x - originVec.x, ryVec.y - originVec.y));
-      return { ...shape, xc: center.x, yc: center.y, rx: Math.max(1, newRx), ry: Math.max(1, newRy) };
-    } else if (shape.type === 'polygon') {
-      const newVertices = shape.vertices.map(pt => apply(pt.x, pt.y));
-      return { ...shape, vertices: newVertices };
-    }
-    return shape;
-  };
-
-  const applyTransformation = (matrixType) => {
-    const targetShape = shapes.find(s => s.id === selectedShapeId);
-    const pivot = getPivotPoint(targetShape);
-
-    const tToOrigin = translationMatrix(-pivot.x, -pivot.y);
-    const tBack = translationMatrix(pivot.x, pivot.y);
-
-    let opMatrix = identityMatrix();
-
-    if (matrixType === 'translate') {
-      opMatrix = translationMatrix(parseFloat(tx), parseFloat(ty));
-    } else if (matrixType === 'rotate') {
-      opMatrix = rotationMatrix(parseFloat(rotationAngle));
-    } else if (matrixType === 'scale') {
-      opMatrix = scalingMatrix(parseFloat(sx), parseFloat(sy));
-    }
-
-    let finalMatrix = opMatrix;
-    if (matrixType !== 'translate') {
-      finalMatrix = multiplyMatrices(tBack, multiplyMatrices(opMatrix, tToOrigin));
-    }
-
-    const newShapes = shapes.map(shape => {
-      if (selectedShapeId === null || shape.id === selectedShapeId) {
-        if (!shape.locked) {
-          return transformShape(shape, finalMatrix);
-        }
-      }
-      return shape;
-    });
-
-    pushState(newShapes);
-  };
-
-  // --- CANVA MOUSE INTERACTION CONTROLLER ---
+  // --- CANVA MOUSE INTERACTION ---
   const handleMouseDown = (e) => {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
@@ -682,7 +794,6 @@ export default function App() {
     let gx = Math.floor(mx / scale);
     let gy = Math.floor(my / scale);
 
-    // Snap to grid
     if (gridSnapRef.current) {
       gx = Math.round(gx / 2) * 2;
       gy = Math.round(gy / 2) * 2;
@@ -690,28 +801,37 @@ export default function App() {
 
     const tool = activeToolRef.current;
     const sColor = strokeColorRef.current;
-    const sWidth = lineWidthRef.current;
-    const sType = lineTypeRef.current;
 
-    // 1. Flood Fills
+    // 1. Fills w/ Hatch (Arsir) support
     if (tool === 'flood-fill') {
-      const newFill = { id: `fill-${Date.now()}`, name: 'Flood Fill', type: 'flood', x: gx, y: gy, color: sColor, visible: true, locked: false };
+      const newFill = { 
+        id: `fill-${Date.now()}`, 
+        name: `Flood Fill (${hatchStyle.toUpperCase()})`, 
+        type: 'flood', x: gx, y: gy, 
+        color: sColor, hatchStyle,
+        visible: true, locked: false 
+      };
       pushState([...shapes, newFill]);
       return;
     }
 
     if (tool === 'boundary-fill') {
-      const newFill = { id: `boundary-${Date.now()}`, name: 'Boundary Fill', type: 'boundary', x: gx, y: gy, color: sColor, boundaryColor: sColor, visible: true, locked: false };
+      const newFill = { 
+        id: `boundary-${Date.now()}`, 
+        name: `Boundary Fill (${hatchStyle.toUpperCase()})`, 
+        type: 'boundary', x: gx, y: gy, 
+        color: sColor, boundaryColor: sColor, hatchStyle,
+        visible: true, locked: false 
+      };
       pushState([...shapes, newFill]);
       return;
     }
 
-    // 2. Select / Canva Drag / Canva Rotate Handles
+    // 2. Select & Drag/Rotate
     if (tool === 'select') {
       const targetId = selectedShapeIdRef.current;
       const target = shapesRef.current.find(s => s.id === targetId);
 
-      // A. Check click on Canva Selection Handles
       if (target && target.visible && !target.locked) {
         const handles = getShapeHandles(target);
         const clickedHandle = handles.find(h => Math.hypot(h.x - gx, h.y - gy) <= 1.8);
@@ -721,7 +841,6 @@ export default function App() {
           dragStartShapeStateRef.current = JSON.parse(JSON.stringify(target));
 
           if (clickedHandle.isRotate) {
-            // Start rotating drag
             const center = getPivotPoint(target);
             dragStartAngleRef.current = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
           }
@@ -731,7 +850,6 @@ export default function App() {
         }
       }
 
-      // B. Check Click body to translate drag shape
       let clickedShape = null;
       for (let i = shapesRef.current.length - 1; i >= 0; i--) {
         const shape = shapesRef.current[i];
@@ -768,6 +886,11 @@ export default function App() {
         isDrawingRef.current = true;
         renderCanvasDirectly();
       } else {
+        isSelectingAreaRef.current = true;
+        selectAreaStartRef.current = { x: gx, y: gy };
+        selectAreaCurrentRef.current = { x: gx, y: gy };
+        isDrawingRef.current = true;
+
         setSelectedShapeId(null);
         selectedShapeIdRef.current = null;
         renderCanvasDirectly();
@@ -775,14 +898,21 @@ export default function App() {
       return;
     }
 
-    // 3. Pencil sketch tool
     if (tool === 'pencil') {
       isDrawingRef.current = true;
       polyVerticesRef.current = [{ x: gx, y: gy }];
+      setPolyLength(1);
       return;
     }
 
-    // 4. Drawing shapes
+    if (tool === 'polygon') {
+      isDrawingRef.current = true;
+      polyVerticesRef.current = [...polyVerticesRef.current, { x: gx, y: gy }];
+      setPolyLength(polyVerticesRef.current.length);
+      renderCanvasDirectly();
+      return;
+    }
+
     isDrawingRef.current = true;
     startPosRef.current = { x: gx, y: gy };
     currentPosRef.current = { x: gx, y: gy };
@@ -811,14 +941,18 @@ export default function App() {
     currentPosRef.current = { x: gx, y: gy };
 
     if (isDrawingRef.current) {
+      if (isSelectingAreaRef.current) {
+        selectAreaCurrentRef.current = { x: gx, y: gy };
+        renderCanvasDirectly();
+        return;
+      }
+
       const activeHandle = activeHandleRef.current;
       const draggedShape = draggedShapeRef.current;
       const dragStartState = dragStartShapeStateRef.current;
 
-      // A. Resize & Rotate Bounding handles (Canva Style)
       if (activeHandle && draggedShape && dragStartState) {
         if (activeHandle.isRotate) {
-          // Math rotate
           const center = getPivotPoint(draggedShape);
           const angle = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
           const dAngle = angle - dragStartAngleRef.current;
@@ -833,7 +967,6 @@ export default function App() {
           return;
         }
 
-        // Handle scaling resize geometry w/ handle type checks
         const type = activeHandle.type;
         if (draggedShape.type === 'line') {
           if (type === 'x1_y1') { draggedShape.x1 = gx; draggedShape.y1 = gy; }
@@ -858,7 +991,6 @@ export default function App() {
         return;
       }
 
-      // B. Shape Body Translate Dragging (Canva Style)
       if (draggedShape && dragStartState && activeToolRef.current === 'select') {
         const start = dragStartGridPosRef.current;
         const dx = gx - start.x;
@@ -872,7 +1004,6 @@ export default function App() {
         return;
       }
 
-      // C. Pencil Drawing
       if (activeToolRef.current === 'pencil') {
         const list = polyVerticesRef.current;
         const last = list[list.length - 1];
@@ -889,6 +1020,51 @@ export default function App() {
 
   const handleMouseUp = (e) => {
     if (!isDrawingRef.current) return;
+
+    if (isSelectingAreaRef.current) {
+      isSelectingAreaRef.current = false;
+      isDrawingRef.current = false;
+
+      const ax1 = Math.min(selectAreaStartRef.current.x, selectAreaCurrentRef.current.x);
+      const ay1 = Math.min(selectAreaStartRef.current.y, selectAreaCurrentRef.current.y);
+      const ax2 = Math.max(selectAreaStartRef.current.x, selectAreaCurrentRef.current.x);
+      const ay2 = Math.max(selectAreaStartRef.current.y, selectAreaCurrentRef.current.y);
+      const dx = ax2 - ax1;
+      const dy = ay2 - ay1;
+
+      // If the drag area is very small (treated as a click), deselect
+      if (dx < 2 && dy < 2) {
+        setSelectedShapeId(null);
+        selectedShapeIdRef.current = null;
+      } else {
+        // Find topmost shape whose bounding box intersects selection bounds
+        let foundShape = null;
+        for (let i = shapesRef.current.length - 1; i >= 0; i--) {
+          const shape = shapesRef.current[i];
+          if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary') continue;
+
+          const bbox = getShapeBoundingBox(shape);
+          if (bbox) {
+            const intersects = bbox.x1 <= ax2 && bbox.x2 >= ax1 && bbox.y1 <= ay2 && bbox.y2 >= ay1;
+            if (intersects) {
+              foundShape = shape;
+              break;
+            }
+          }
+        }
+
+        if (foundShape) {
+          setSelectedShapeId(foundShape.id);
+          selectedShapeIdRef.current = foundShape.id;
+        } else {
+          setSelectedShapeId(null);
+          selectedShapeIdRef.current = null;
+        }
+      }
+
+      renderCanvasDirectly();
+      return;
+    }
 
     const scale = gridScaleRef.current;
     const canvas = canvasRef.current;
@@ -910,7 +1086,6 @@ export default function App() {
     const sWidth = lineWidthRef.current;
     const sType = lineTypeRef.current;
 
-    // A. Finish drag translations / resize morphs
     if (draggedShapeRef.current || activeHandleRef.current) {
       setShapes([...shapesRef.current]);
       pushState([...shapesRef.current]);
@@ -922,7 +1097,10 @@ export default function App() {
       return;
     }
 
-    // B. Save freehand pen draw
+    if (tool === 'polygon') {
+      return;
+    }
+
     if (tool === 'pencil') {
       const list = polyVerticesRef.current;
       if (list.length >= 2) {
@@ -942,7 +1120,6 @@ export default function App() {
       return;
     }
 
-    // C. Save normal primitives + expanded shapes (Rect, Triangle, Diamond, Arrow, Star, Heart)
     let newShape = null;
     const id = `shape-${Date.now()}`;
 
@@ -1036,10 +1213,65 @@ export default function App() {
 
     pushState([...shapes, newShape]);
     polyVerticesRef.current = [];
+    setPolyLength(0);
+    isDrawingRef.current = false;
     setSelectedShapeId(id);
+    renderCanvasDirectly();
   };
 
-  // --- LAYER SORTING ACTIONS & DUP ---
+  // --- TRANSFORMAASI GESER / SHEAR ---
+  const applyShear = () => {
+    const target = shapes.find(s => s.id === selectedShapeId);
+    if (!target) return;
+
+    const pivot = getPivotPoint(target);
+    const tToOrigin = translationMatrix(-pivot.x, -pivot.y);
+    const tBack = translationMatrix(pivot.x, pivot.y);
+
+    const shM = shearingMatrix(parseFloat(shx), parseFloat(shy));
+    const finalM = multiplyMatrices(tBack, multiplyMatrices(shM, tToOrigin));
+
+    const newShapes = shapes.map(s => {
+      if (s.id === selectedShapeId && !s.locked) {
+        return transformShape(s, finalM);
+      }
+      return s;
+    });
+
+    pushState(newShapes);
+  };
+
+  const applyTransformation = (type) => {
+    const target = shapes.find(s => s.id === selectedShapeId);
+    if (!target) return;
+
+    const pivot = getPivotPoint(target);
+    const tToOrigin = translationMatrix(-pivot.x, -pivot.y);
+    const tBack = translationMatrix(pivot.x, pivot.y);
+
+    let matrix = identityMatrix();
+
+    if (type === 'translate') {
+      matrix = translationMatrix(parseFloat(tx), parseFloat(ty));
+    } else if (type === 'rotate') {
+      const rot = rotationMatrix(parseFloat(rotationAngle));
+      matrix = multiplyMatrices(tBack, multiplyMatrices(rot, tToOrigin));
+    } else if (type === 'scale') {
+      const sc = scalingMatrix(parseFloat(sx), parseFloat(sy));
+      matrix = multiplyMatrices(tBack, multiplyMatrices(sc, tToOrigin));
+    }
+
+    const newShapes = shapes.map(s => {
+      if (s.id === selectedShapeId && !s.locked) {
+        return transformShape(s, matrix);
+      }
+      return s;
+    });
+
+    pushState(newShapes);
+  };
+
+  // --- COPIES & LAYERS SORT ---
   const handleDuplicateShape = (id) => {
     const target = shapes.find(s => s.id === id);
     if (!target) return;
@@ -1048,7 +1280,6 @@ export default function App() {
     clone.id = id2;
     clone.name = `${target.name} (Copy)`;
 
-    // Offset sedikit
     if (clone.type === 'line') {
       clone.x1 += 3; clone.y1 += 3;
       clone.x2 += 3; clone.y2 += 3;
@@ -1102,7 +1333,7 @@ export default function App() {
     setShapes(updated);
   };
 
-  // --- REPORT TEXT PRESETS BAB III ---
+  // --- TEKS MODUL UNTUK LAPORAN ---
   const DOCS = {
     line: {
       title: "Algoritma Pembentukan Garis (Bresenham)",
@@ -1168,9 +1399,9 @@ export default function App() {
 }`
     },
     fill: {
-      title: "Algoritma Pewarnaan Area (Flood Fill)",
+      title: "Algoritma Pewarnaan & Arsir Area (Flood Fill)",
       explanation: "Flood Fill mewarnai piksel bertetangga yang memiliki warna target awal yang sama. Diimplementasikan menggunakan struktur antrian (Queue BFS) untuk memproses piksel secara horizontal/vertikal (4-way adjacency). Struktur iteratif ini aman dari stack overflow dibandingkan rekursi langsung.",
-      code: `function floodFill(gridMap, startX, startY, fillColor) {
+      code: `function floodFill(gridMap, startX, startY, fillColor, hatchStyle) {
   const targetColor = getCellColor(startX, startY);
   if (targetColor === fillColor) return;
 
@@ -1179,7 +1410,12 @@ export default function App() {
 
   while (queue.length > 0) {
     const [cx, cy] = queue.shift();
-    setCellColor(cx, cy, fillColor);
+    
+    // Periksa pola arsir diagonal / vertikal / silang
+    let shouldPaint = true;
+    if (hatchStyle === 'diagonal') shouldPaint = (cx + cy) % 4 === 0;
+
+    if (shouldPaint) setCellColor(cx, cy, fillColor);
 
     const neighbors = [
       [cx + 1, cy], [cx - 1, cy],
@@ -1198,47 +1434,47 @@ export default function App() {
     },
     matrix: {
       title: "Transformasi Homogen 2D 3x3",
-      explanation: "Untuk melakukan transformasi gabungan (Translasi, Rotasi, Skala) tanpa kehilangan koordinat absolut, kita merepresentasikan titik 2D dalam bentuk homogen [x, y, 1]^T. Seluruh transformasi dilakukan melalui perkalian matriks 3x3 homogen.",
-      code: `// Translasi Matriks
-function translationMatrix(tx, ty) {
+      explanation: "Untuk melakukan transformasi gabungan (Translasi, Rotasi, Skala, Shear, Mirror) tanpa kehilangan koordinat absolut, kita merepresentasikan titik 2D dalam bentuk homogen [x, y, 1]^T. Seluruh transformasi dilakukan melalui perkalian matriks 3x3 homogen.",
+      code: `// Shearing Matriks 2D Homogen
+function shearingMatrix(shx, shy) {
   return [
-    [1, 0, tx],
-    [0, 1, ty],
-    [0, 0,  1]
+    [1, shx, 0],
+    [shy, 1, 0],
+    [0,   0, 1]
   ];
 }
-// Perkalian Matriks 3x3
-function multiply(A, B) {
-  const C = Array(3).fill(0).map(() => Array(3).fill(0));
-  for (let i = 0; i < 3; i++) {
-    for (let j = 0; j < 3; j++) {
-      C[i][j] = A[i][0]*B[0][j] + A[i][1]*B[1][j] + A[i][2]*B[2][j];
-    }
-  }
-  return C;
+// Reflection (Pencerminan) Matriks 2D Homogen
+function reflectionMatrix(refX, refY) {
+  return [
+    [refY ? -1 : 1, 0, 0],
+    [0, refX ? -1 : 1, 0],
+    [0, 0, 1]
+  ];
 }`
     }
   };
 
   return (
     <div className="app-container">
-      {/* 1. TOP OPTIONS BAR */}
+      {/* 1. TOP HEADER OPTIONS BAR */}
       <header className="app-header">
         <div className="brand">
           <div className="brand-logo">🎨</div>
           <div className="brand-text">
-            <h1>VectorPaint 2D Desktop Pro</h1>
-            <p>120 FPS Byte Engine w/ Canva selections</p>
+            <h1>MiniPaint 2D Desktop</h1>
+            <p>Miniatur Paint - Proyek Akhir Grafika Komputer</p>
           </div>
         </div>
 
+        {/* Undo Redo */}
         <div className="toolbar-group bg-dark-pill">
           <button className="tool-btn-pill" onClick={handleUndo} disabled={undoStack.length === 0}>↩ Undo</button>
           <button className="tool-btn-pill" onClick={handleRedo} disabled={redoStack.length === 0}>↪ Redo</button>
           <div className="v-divider" />
-          <button className="tool-btn-pill danger" onClick={handleClear}>🧹 Clear</button>
+          <button className="tool-btn-pill danger" onClick={handleClear}>🧹 Clear Canvas</button>
         </div>
 
+        {/* Tema Latar Belakang */}
         <div className="toolbar-group bg-dark-pill">
           <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Background:</label>
           <select 
@@ -1246,12 +1482,13 @@ function multiply(A, B) {
             value={canvasTheme} 
             onChange={(e) => setCanvasTheme(e.target.value)}
           >
-            <option value="transparent">Photoshop (Grid)</option>
-            <option value="light">Light (White)</option>
-            <option value="dark">Dark (Navy)</option>
+            <option value="transparent">Photoshop Checkerboard</option>
+            <option value="light">Light (Putih)</option>
+            <option value="dark">Dark (Gelap)</option>
           </select>
         </div>
 
+        {/* Resolusi & Grid */}
         <div className="toolbar-group bg-dark-pill">
           <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Resolusi:</label>
           <select 
@@ -1288,7 +1525,7 @@ function multiply(A, B) {
             className={`tool-btn-pill ${showGridLines ? 'active' : ''}`}
             onClick={() => setShowGridLines(!showGridLines)}
             disabled={gridScale < 4}
-            title="Toggles helper lines (only for scale >= 4)"
+            title="Toggles helper lines (hanya skala >= 4)"
           >
             🌐 Grid Lines
           </button>
@@ -1296,28 +1533,34 @@ function multiply(A, B) {
 
         <div className="app-meta">
           <span className="badge font-mono">120 FPS</span>
-          <span className="badge">Tugas Kelompok</span>
+          <span className="badge">Project Akhir</span>
         </div>
       </header>
 
-      {/* 2. MAIN BODY */}
+      {/* 2. BODY UTAMA */}
       <div className="app-body">
         
         {/* A. FLOATING DOCK TOOLBOX (LEFT SIDE) */}
         <div className="floating-toolbox" style={{ height: '540px', overflowY: 'auto', width: '64px' }}>
           <button 
             className={`toolbox-btn ${activeTool === 'select' ? 'active' : ''}`}
-            onClick={() => setActiveTool('select')}
-            title="Seleksi & Ubah Objek (Drag body atau seret Canva handles)"
+            onClick={() => {
+              setActiveTool('select');
+              setShowReflectionPreview(false);
+            }}
+            title="Seleksi & Ubah Objek (Pointer)"
           >
             <span>🔍</span>
-            <label>Pointer</label>
+            <label>Select</label>
           </button>
 
           <button 
             className={`toolbox-btn ${activeTool === 'pencil' ? 'active' : ''}`}
-            onClick={() => setActiveTool('pencil')}
-            title="Gambar Asal (Freehand Brush)"
+            onClick={() => {
+              setActiveTool('pencil');
+              setShowReflectionPreview(false);
+            }}
+            title="Gambar Bebas (Freehand Brush)"
           >
             <span>✏️</span>
             <label>Pen</label>
@@ -1325,69 +1568,153 @@ function multiply(A, B) {
           
           <div className="h-divider" />
           
-          <button className={`toolbox-btn ${activeTool === 'line-bresenham' ? 'active' : ''}`} onClick={() => setActiveTool('line-bresenham')} title="Garis (Bresenham)">
+          <button 
+            className={`toolbox-btn ${activeTool === 'line-bresenham' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('line-bresenham');
+              setShowReflectionPreview(false);
+            }} 
+            title="Garis (Bresenham)"
+          >
             <span>➖</span>
             <label>Garis</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'circle-midpoint' ? 'active' : ''}`} onClick={() => setActiveTool('circle-midpoint')} title="Lingkaran (Midpoint)">
+          <button 
+            className={`toolbox-btn ${activeTool === 'circle-midpoint' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('circle-midpoint');
+              setShowReflectionPreview(false);
+            }} 
+            title="Lingkaran (Midpoint)"
+          >
             <span>⭕</span>
             <label>Circle</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'ellipse-midpoint' ? 'active' : ''}`} onClick={() => setActiveTool('ellipse-midpoint')} title="Elips (Midpoint)">
+          <button 
+            className={`toolbox-btn ${activeTool === 'ellipse-midpoint' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('ellipse-midpoint');
+              setShowReflectionPreview(false);
+            }} 
+            title="Elips (Midpoint)"
+          >
             <span>🥚</span>
             <label>Elips</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'rect' ? 'active' : ''}`} onClick={() => setActiveTool('rect')} title="Kotak (4 sisi)">
+          <button 
+            className={`toolbox-btn ${activeTool === 'rect' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('rect');
+              setShowReflectionPreview(false);
+            }} 
+            title="Kotak (Rectangle)"
+          >
             <span>⬜</span>
             <label>Kotak</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'triangle' ? 'active' : ''}`} onClick={() => setActiveTool('triangle')} title="Segitiga Isoseles">
+          <button 
+            className={`toolbox-btn ${activeTool === 'triangle' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('triangle');
+              setShowReflectionPreview(false);
+            }} 
+            title="Segitiga"
+          >
             <span>🔺</span>
             <label>Segitiga</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'diamond' ? 'active' : ''}`} onClick={() => setActiveTool('diamond')} title="Belah Ketupat (Draw.io block)">
+          <button 
+            className={`toolbox-btn ${activeTool === 'diamond' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('diamond');
+              setShowReflectionPreview(false);
+            }} 
+            title="Belah Ketupat"
+          >
             <span>💎</span>
             <label>Diamond</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'arrow' ? 'active' : ''}`} onClick={() => setActiveTool('arrow')} title="Panah Kanan">
+          <button 
+            className={`toolbox-btn ${activeTool === 'arrow' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('arrow');
+              setShowReflectionPreview(false);
+            }} 
+            title="Panah Kanan"
+          >
             <span>➡️</span>
             <label>Panah</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'star' ? 'active' : ''}`} onClick={() => setActiveTool('star')} title="Bintang 5-Titik">
+          <button 
+            className={`toolbox-btn ${activeTool === 'star' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('star');
+              setShowReflectionPreview(false);
+            }} 
+            title="Bintang 5"
+          >
             <span>⭐</span>
             <label>Bintang</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'heart' ? 'active' : ''}`} onClick={() => setActiveTool('heart')} title="Jantung Parametrik">
+          <button 
+            className={`toolbox-btn ${activeTool === 'heart' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('heart');
+              setShowReflectionPreview(false);
+            }} 
+            title="Jantung Parametrik"
+          >
             <span>❤️</span>
             <label>Heart</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'polygon' ? 'active' : ''}`} onClick={() => setActiveTool('polygon')} title="Polygon Bebas">
+          <button 
+            className={`toolbox-btn ${activeTool === 'polygon' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('polygon');
+              setShowReflectionPreview(false);
+            }} 
+            title="Polygon Bebas"
+          >
             <span>⬡</span>
             <label>Poly</label>
           </button>
 
           <div className="h-divider" />
 
-          <button className={`toolbox-btn ${activeTool === 'flood-fill' ? 'active' : ''}`} onClick={() => setActiveTool('flood-fill')} title="Flood Fill">
+          <button 
+            className={`toolbox-btn ${activeTool === 'flood-fill' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('flood-fill');
+              setShowReflectionPreview(false);
+            }} 
+            title="Flood Fill (Mewarnai area)"
+          >
             <span>🪣</span>
             <label>Flood</label>
           </button>
 
-          <button className={`toolbox-btn ${activeTool === 'boundary-fill' ? 'active' : ''}`} onClick={() => setActiveTool('boundary-fill')} title="Boundary Fill">
+          <button 
+            className={`toolbox-btn ${activeTool === 'boundary-fill' ? 'active' : ''}`} 
+            onClick={() => {
+              setActiveTool('boundary-fill');
+              setShowReflectionPreview(false);
+            }} 
+            title="Boundary Fill"
+          >
             <span>🎨</span>
             <label>Bound</label>
           </button>
 
-          {activeTool === 'polygon' && polyVerticesRef.current.length > 0 && (
+          {activeTool === 'polygon' && polyLength > 0 && (
             <>
               <div className="h-divider" />
               <button className="toolbox-btn success" onClick={handleFinishPolygon} title="Simpan Polygon">
@@ -1417,7 +1744,7 @@ function multiply(A, B) {
           {/* STATUS FOOTER */}
           <div className="status-bar">
             <div>
-              Resolusi Kanvas: {canvasWidth}x{canvasHeight} | Grid: {cols}x{rows}
+              Resolusi Kanvas: {canvasWidth}x{canvasHeight} | Grid Sel: {cols}x{rows}
             </div>
             <div>
               Koordinat Mouse: <span id="status-mouse-coords" className="status-coordinates font-mono">X: 0, Y: 0</span>
@@ -1425,44 +1752,49 @@ function multiply(A, B) {
           </div>
         </section>
 
-        {/* C. INSPECTOR PANEL */}
+        {/* C. INSPECTOR PANEL (RIGHT SIDEBAR) */}
         <aside className="sidebar">
           
-          {/* SEKSI 1: PROPERTIS ATRIBUT */}
+          {/* SEKSI 1: PROPERTIS ATRIBUT & ARSIR */}
           <section className="panel-section">
             <div className="panel-title">
               <span>🎨</span> PROPERTIS ATRIBUT
             </div>
 
-            {/* Excalidraw sketchy toggle */}
-            <div className="input-row inline" style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.03)', padding: '0.4rem 0.6rem', borderRadius: '0.25rem' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', fontSize: '0.8rem', color: '#e2e8f0' }}>
-                <input 
-                  type="checkbox" 
-                  checked={sketchyMode} 
-                  onChange={(e) => setSketchyMode(e.target.checked)}
-                  style={{ accentColor: '#8b5cf6', cursor: 'pointer' }}
-                />
-                ✏️ Excalidraw Style (Sketchy)
+            {/* Checkbox Snapping & Sketchy */}
+            <div className="grid-2col" style={{ marginBottom: '0.75rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: '#e2e8f0', cursor: 'pointer' }}>
+                <input type="checkbox" checked={gridSnap} onChange={(e) => setGridSnap(e.target.checked)} style={{ accentColor: '#8b5cf6' }} />
+                🧲 Grid Snap
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: '#e2e8f0', cursor: 'pointer' }}>
+                <input type="checkbox" checked={sketchyMode} onChange={(e) => setSketchyMode(e.target.checked)} style={{ accentColor: '#8b5cf6' }} />
+                ✏️ Sketchy
               </label>
             </div>
 
-            {/* Grid Snapping Toggle */}
-            <div className="input-row inline" style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.03)', padding: '0.4rem 0.6rem', borderRadius: '0.25rem' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', fontSize: '0.8rem', color: '#e2e8f0' }}>
-                <input 
-                  type="checkbox" 
-                  checked={gridSnap} 
-                  onChange={(e) => setGridSnap(e.target.checked)}
-                  style={{ accentColor: '#8b5cf6', cursor: 'pointer' }}
-                />
-                🧲 Snap ke Koordinat Grid (Draw.io)
-              </label>
-            </div>
+            {/* Pilihan Arsir Area (Hatch Style) */}
+            {(activeTool === 'flood-fill' || activeTool === 'boundary-fill') && (
+              <div className="input-row" style={{ background: 'rgba(139, 92, 246, 0.08)', padding: '0.5rem', borderRadius: '0.375rem', border: '1px solid rgba(139,92,246,0.2)' }}>
+                <label style={{ color: '#a5b4fc', fontWeight: '600' }}>Gaya Arsir (Hatch Style)</label>
+                <select 
+                  className="styled-select" 
+                  value={hatchStyle} 
+                  onChange={(e) => setHatchStyle(e.target.value)}
+                  style={{ marginTop: '0.25rem' }}
+                >
+                  <option value="solid">Solid (Warna Penuh)</option>
+                  <option value="diagonal">Arsir Diagonal (Stripe)</option>
+                  <option value="horizontal">Arsir Horizontal</option>
+                  <option value="vertical">Arsir Vertikal</option>
+                  <option value="cross">Arsir Silang (Cross Hatch)</option>
+                </select>
+              </div>
+            )}
 
             {/* Warna stroke */}
-            <div className="input-row">
-              <label>Pilihan Warna (RGB)</label>
+            <div className="input-row" style={{ marginTop: '0.75rem' }}>
+              <label>Pilihan Warna Utama</label>
               <div className="color-swatch-container">
                 {COLOR_PRESETS.map(c => (
                   <div 
@@ -1491,7 +1823,7 @@ function multiply(A, B) {
 
             {/* Slider Grayscale (Atribut Output) */}
             <div className="input-row">
-              <label>Grayscale (Filter Warna): {grayscaleAmount}%</label>
+              <label>Grayscale (Warna Abu-Abu): {grayscaleAmount}%</label>
               <div className="range-slider">
                 <input 
                   type="range" 
@@ -1536,12 +1868,13 @@ function multiply(A, B) {
             </div>
           </section>
 
-          {/* SEKSI 2: MATRIKS TRANSFORMAASI */}
+          {/* SEKSI 2: MATRIKS TRANSFORMAASI & SHEAR */}
           <section className="panel-section">
             <div className="panel-title">
-              <span>📐</span> MATRIKS TRANSFORMASI 2D
+              <span>📐</span> TRANSFORMAASI MATRIKS 2D
             </div>
 
+            {/* Mode Pivot */}
             <div className="input-row">
               <label>Pusat Pivot Transformasi</label>
               <select 
@@ -1578,7 +1911,7 @@ function multiply(A, B) {
               </div>
             )}
 
-            {/* Translasi */}
+            {/* Translasi & Shear */}
             <div className="input-row">
               <label>Translasi (Tx, Ty)</label>
               <div className="grid-3col">
@@ -1588,7 +1921,6 @@ function multiply(A, B) {
               </div>
             </div>
 
-            {/* Rotasi */}
             <div className="input-row">
               <label>Rotasi (Derajat θ)</label>
               <div className="grid-2col">
@@ -1597,7 +1929,6 @@ function multiply(A, B) {
               </div>
             </div>
 
-            {/* Skala */}
             <div className="input-row">
               <label>Penskalaan (Sx, Sy)</label>
               <div className="grid-3col">
@@ -1606,10 +1937,72 @@ function multiply(A, B) {
                 <button className="tool-btn" onClick={() => applyTransformation('scale')}>Apply Sc</button>
               </div>
             </div>
+
+            {/* Shear (Kemiringan) */}
+            <div className="input-row" style={{ background: 'rgba(245, 158, 11, 0.05)', padding: '0.4rem', borderRadius: '0.25rem', border: '1px solid rgba(245, 158, 11, 0.15)' }}>
+              <label style={{ color: '#fba518' }}>Shearing / Skew (Shx, Shy)</label>
+              <div className="grid-3col" style={{ marginTop: '0.25rem' }}>
+                <input type="number" step="0.1" className="styled-input" value={shx} onChange={(e) => setShx(e.target.value)} placeholder="Shx" />
+                <input type="number" step="0.1" className="styled-input" value={shy} onChange={(e) => setShy(e.target.value)} placeholder="Shy" />
+                <button className="tool-btn" onClick={applyShear} style={{ borderColor: 'rgba(245, 158, 11, 0.4)' }}>Apply Sh</button>
+              </div>
+            </div>
           </section>
 
-          {/* SEKSI 3: LAYERS / OBJECT LIST (DENGAN BRING FORWARD/SEND BACKWARD & DUPLICATE) */}
-          <section className="panel-section" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+          {/* SEKSI 3: PENCERMINAN (REFLECTION COILS) */}
+          {selectedShapeId !== null && (
+            <section className="panel-section" style={{ background: 'rgba(16, 185, 129, 0.04)', borderBottom: '2px solid rgba(16, 185, 129, 0.2)' }}>
+              <div className="panel-title" style={{ color: '#34d399' }}>
+                <span>🪞</span> FITUR PENCERMINAN (MIRROR)
+              </div>
+
+              <div className="input-row">
+                <label>Pilih Sumbu Pencerminan</label>
+                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <button 
+                    className={`tool-btn-pill ${reflectionAxis === 'x' ? 'active' : ''}`}
+                    onClick={() => { setReflectionAxis('x'); setShowReflectionPreview(true); }}
+                    style={{ flex: 1, padding: '0.3rem 0.5rem', background: reflectionAxis === 'x' ? 'var(--emerald)' : '' }}
+                  >
+                    Sumbu X (Vertikal)
+                  </button>
+                  <button 
+                    className={`tool-btn-pill ${reflectionAxis === 'y' ? 'active' : ''}`}
+                    onClick={() => { setReflectionAxis('y'); setShowReflectionPreview(true); }}
+                    style={{ flex: 1, padding: '0.3rem 0.5rem', background: reflectionAxis === 'y' ? 'var(--emerald)' : '' }}
+                  >
+                    Sumbu Y (Horiz)
+                  </button>
+                  <button 
+                    className={`tool-btn-pill ${reflectionAxis === 'origin' ? 'active' : ''}`}
+                    onClick={() => { setReflectionAxis('origin'); setShowReflectionPreview(true); }}
+                    style={{ flex: 1, padding: '0.3rem 0.5rem', background: reflectionAxis === 'origin' ? 'var(--emerald)' : '' }}
+                  >
+                    Origin (Pusat)
+                  </button>
+                </div>
+              </div>
+
+              {showReflectionPreview && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.5rem' }}>
+                  <div style={{ fontSize: '0.7rem', color: '#6ee7b7', textAlign: 'center' }}>
+                    💡 Preview cermin ditampilkan sebagai titik-titik oranye di kanvas.
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <button className="action-btn-success" onClick={handleConfirmReflection} style={{ flex: 1, fontSize: '0.75rem', padding: '0.4rem' }}>
+                      Konfirmasi Mirror
+                    </button>
+                    <button className="action-btn-danger" onClick={() => setShowReflectionPreview(false)} style={{ flex: 1, fontSize: '0.75rem', padding: '0.4rem' }}>
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SEKSI 4: LAYERS / OBJECT LIST */}
+          <section className="panel-section" style={{ maxHeight: '180px', overflowY: 'auto' }}>
             <div className="panel-title">
               <span>📋</span> DAFTAR LAPISAN LAYERS ({shapes.length})
             </div>
@@ -1622,11 +2015,9 @@ function multiply(A, B) {
                   onClick={() => setSelectedShapeId(s.id)}
                 >
                   <div className="obj-info">
-                    {/* Visibilitas */}
                     <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }} title="Tampilkan/Sembunyikan">
                       {s.visible ? '👁️' : '🕶️'}
                     </button>
-                    {/* Kunci */}
                     <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleLock(s.id); }} title="Kunci Transformasi">
                       {s.locked ? '🔒' : '🔓'}
                     </button>
@@ -1639,12 +2030,11 @@ function multiply(A, B) {
                     />
                   </div>
                   
-                  {/* Layer ordering / Clone / Delete */}
                   <div style={{ display: 'flex', gap: '0.15rem' }}>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerUp(idx); }} disabled={idx === shapes.length - 1} title="Bawa ke Atas (Render Terakhir)">
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerUp(idx); }} disabled={idx === shapes.length - 1} title="Bawa ke Atas">
                       🔼
                     </button>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerDown(idx); }} disabled={idx === 0} title="Kirim ke Bawah (Render Pertama)">
+                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerDown(idx); }} disabled={idx === 0} title="Kirim ke Bawah">
                       🔽
                     </button>
                     <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDuplicateShape(s.id); }} title="Duplikat Layer">
@@ -1664,7 +2054,7 @@ function multiply(A, B) {
             </div>
           </section>
 
-          {/* SEKSI 4: ANIMASI ENGINE */}
+          {/* SEKSI 5: ENGINE ANIMASI */}
           <section className="panel-section">
             <div className="panel-title">
               <span>⚙️</span> ENGINE ANIMASI REAL-TIME
@@ -1699,7 +2089,7 @@ function multiply(A, B) {
         <aside className="sidebar" style={{ width: '380px', borderLeft: '1px solid var(--border-color)', borderRight: 'none' }}>
           <div className="doc-tab">
             <div className="panel-title" style={{ padding: '1rem 1rem 0.5rem 1rem', borderBottom: 'none' }}>
-              <span>📝</span> REFERENSI LAPORAN BAB III
+              <span>📝</span> Info Fitur
             </div>
             
             <nav className="doc-nav">

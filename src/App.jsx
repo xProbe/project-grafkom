@@ -366,6 +366,7 @@ export default function App() {
   ]);
   const [polyLength, setPolyLength] = useState(0);
   const [selectedShapeId, setSelectedShapeId] = useState(null);
+  const [selectedShapeIds, setSelectedShapeIds] = useState([]);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -384,6 +385,9 @@ export default function App() {
   const sketchyModeRef = useRef(sketchyMode);
   const gridSnapRef = useRef(gridSnap);
   const selectedShapeIdRef = useRef(selectedShapeId);
+  const selectedShapeIdsRef = useRef([]);
+  const dragStartShapeStatesRef = useRef({});
+  const dragStartGroupBBoxRef = useRef(null);
   const canvasWidthRef = useRef(canvasWidth);
   const canvasHeightRef = useRef(canvasHeight);
   const gridScaleRef = useRef(gridScale);
@@ -419,6 +423,13 @@ export default function App() {
   useEffect(() => { sketchyModeRef.current = sketchyMode; }, [sketchyMode]);
   useEffect(() => { gridSnapRef.current = gridSnap; }, [gridSnap]);
   useEffect(() => { selectedShapeIdRef.current = selectedShapeId; }, [selectedShapeId]);
+  useEffect(() => { selectedShapeIdsRef.current = selectedShapeIds; }, [selectedShapeIds]);
+
+  const changeSelection = (ids) => {
+    setSelectedShapeIds(ids);
+    setSelectedShapeId(ids[0] || null);
+  };
+
   useEffect(() => { canvasWidthRef.current = canvasWidth; }, [canvasWidth]);
   useEffect(() => { canvasHeightRef.current = canvasHeight; }, [canvasHeight]);
   useEffect(() => { gridScaleRef.current = gridScale; }, [gridScale]);
@@ -439,23 +450,23 @@ export default function App() {
     setUndoStack(prevStack => prevStack.slice(0, -1));
     setRedoStack(prevStack => [...prevStack, shapes]);
     setShapes(prev);
-    setSelectedShapeId(null);
+    changeSelection([]);
   };
-
+ 
   const handleRedo = () => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
     setRedoStack(prevStack => prevStack.slice(0, -1));
     setUndoStack(prevStack => [...prevStack, shapes]);
     setShapes(next);
-    setSelectedShapeId(null);
+    changeSelection([]);
   };
-
+ 
   const handleClear = () => {
     pushState([]);
     polyVerticesRef.current = [];
     setPolyLength(0);
-    setSelectedShapeId(null);
+    changeSelection([]);
   };
 
   // --- COLOR CONVERTERS ---
@@ -518,8 +529,56 @@ export default function App() {
         x1: Math.min(...xs), y1: Math.min(...ys),
         x2: Math.max(...xs), y2: Math.max(...ys)
       };
+    } else if (shape.type === 'points') {
+      if (!shape.points || shape.points.length === 0) return null;
+      const xs = shape.points.map(v => v.x);
+      const ys = shape.points.map(v => v.y);
+      return {
+        x1: Math.min(...xs), y1: Math.min(...ys),
+        x2: Math.max(...xs), y2: Math.max(...ys)
+      };
     }
     return null;
+  };
+
+  const getSelectedGroupBoundingBox = () => {
+    const ids = selectedShapeIds;
+    if (ids.length === 0) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let found = false;
+    ids.forEach(id => {
+      const shape = shapes.find(s => s.id === id);
+      if (shape && shape.visible) {
+        const bbox = getShapeBoundingBox(shape);
+        if (bbox) {
+          minX = Math.min(minX, bbox.x1);
+          minY = Math.min(minY, bbox.y1);
+          maxX = Math.max(maxX, bbox.x2);
+          maxY = Math.max(maxY, bbox.y2);
+          found = true;
+        }
+      }
+    });
+    if (!found) return null;
+    return { x1: minX, y1: minY, x2: maxX, y2: maxY };
+  };
+
+  const getSelectionHandles = () => {
+    const bbox = getSelectedGroupBoundingBox();
+    if (!bbox) return [];
+    const list = [];
+    
+    // Rotate handle
+    const xc = Math.round((bbox.x1 + bbox.x2) / 2);
+    list.push({ type: 'rotate_handle', x: xc, y: bbox.y1 - 5, isRotate: true });
+
+    // Scale handles (corners)
+    list.push({ type: 'scale_tl', x: bbox.x1, y: bbox.y1, isScale: true });
+    list.push({ type: 'scale_tr', x: bbox.x2, y: bbox.y1, isScale: true });
+    list.push({ type: 'scale_bl', x: bbox.x1, y: bbox.y2, isScale: true });
+    list.push({ type: 'scale_br', x: bbox.x2, y: bbox.y2, isScale: true });
+
+    return list;
   };
 
   const getPivotPoint = (shape) => {
@@ -592,7 +651,7 @@ export default function App() {
     reflected.name = `${target.name} (Cermin Sumbu ${reflectionAxis.toUpperCase()})`;
 
     pushState([...shapes, reflected]);
-    setSelectedShapeId(reflected.id);
+    changeSelection([reflected.id]);
     setShowReflectionPreview(false);
   };
 
@@ -826,17 +885,15 @@ export default function App() {
       }
     }
 
-    // Bounding Box
-    const targetShapeId = selectedShapeIdRef.current;
-    if (targetShapeId !== null) {
-      const target = shapesRef.current.find(s => s.id === targetShapeId);
+    // 1. Bounding Box individual untuk semua objek terpilih
+    selectedShapeIdsRef.current.forEach(sid => {
+      const target = shapesRef.current.find(s => s.id === sid);
       if (target && target.visible) {
         const bbox = getShapeBoundingBox(target);
-        
         if (bbox) {
-          ctx.strokeStyle = '#8b5cf6'; 
+          ctx.strokeStyle = 'rgba(139, 92, 246, 0.4)'; 
           ctx.lineWidth = 1;
-          ctx.setLineDash([4, 3]);
+          ctx.setLineDash([3, 3]);
 
           const pad = 4;
           const bx1 = bbox.x1 * scale - pad;
@@ -846,34 +903,73 @@ export default function App() {
 
           ctx.strokeRect(bx1, by1, bw, bh);
           ctx.setLineDash([]);
+        }
+      }
+    });
 
-          const rxc = Math.round((bbox.x1 + bbox.x2) / 2) * scale + scale/2;
-          const r_hy = (bbox.y1 - 5) * scale + scale/2;
-          ctx.strokeStyle = '#8b5cf6';
-          ctx.beginPath();
-          ctx.moveTo(rxc, by1);
-          ctx.lineTo(rxc, r_hy);
-          ctx.stroke();
+    // 2. Bounding Box Kelompok & Handles (Rotate & Scale Corners)
+    const groupBBox = getSelectedGroupBoundingBox();
+    if (groupBBox) {
+      // Draw outer group boundary
+      ctx.strokeStyle = '#8b5cf6';
+      ctx.lineWidth = 1.2;
+      const pad = 6;
+      const g_x1 = groupBBox.x1 * scale - pad;
+      const g_y1 = groupBBox.y1 * scale - pad;
+      const g_w = (groupBBox.x2 - groupBBox.x1) * scale + (pad * 2);
+      const g_h = (groupBBox.y2 - groupBBox.y1) * scale + (pad * 2);
+      ctx.strokeRect(g_x1, g_y1, g_w, g_h);
+
+      // Connector line to rotate handle
+      const rxc = Math.round((groupBBox.x1 + groupBBox.x2) / 2) * scale + scale/2;
+      const r_hy = (groupBBox.y1 - 5) * scale + scale/2;
+      ctx.beginPath();
+      ctx.moveTo(rxc, g_y1);
+      ctx.lineTo(rxc, r_hy);
+      ctx.stroke();
+
+      // Render selection handles
+      const selHandles = getSelectionHandles();
+      selHandles.forEach(h => {
+        const hx = h.x * scale + scale / 2;
+        const hy = h.y * scale + scale / 2;
+
+        ctx.strokeStyle = '#8b5cf6';
+        ctx.lineWidth = 1.5;
+        if (h.isRotate) {
+          ctx.fillStyle = '#8b5cf6';
+        } else {
+          ctx.fillStyle = '#ffffff'; 
         }
 
+        ctx.beginPath();
+        ctx.arc(hx, hy, h.isRotate ? 6 : 5, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+      });
+    }
+
+    // 3. Handle spesifik objek jika hanya 1 objek terpilih
+    if (selectedShapeIdsRef.current.length === 1) {
+      const target = shapesRef.current.find(s => s.id === selectedShapeIdRef.current);
+      if (target && target.visible && !target.locked) {
         const handles = getShapeHandles(target);
         handles.forEach(handle => {
+          if (handle.type === 'rotate_handle') return;
+
           const hx = handle.x * scale + scale / 2;
           const hy = handle.y * scale + scale / 2;
 
-          if (handle.isRotate) {
-            ctx.fillStyle = '#8b5cf6'; 
-          } else if (handle.isCenter) {
-            ctx.fillStyle = '#f59e0b'; 
+          if (handle.isCenter) {
+            ctx.fillStyle = '#f59e0b';
           } else {
-            ctx.fillStyle = '#ffffff'; 
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
           }
 
           ctx.strokeStyle = '#8b5cf6';
-          ctx.lineWidth = 1.5;
-
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.arc(hx, hy, handle.isRotate ? 6 : 5, 0, 2 * Math.PI);
+          ctx.rect(hx - 4, hy - 4, 8, 8);
           ctx.fill();
           ctx.stroke();
         });
@@ -1003,24 +1099,50 @@ export default function App() {
 
     // 2. Select & Drag/Rotate
     if (tool === 'select') {
-      const targetId = selectedShapeIdRef.current;
-      const target = shapesRef.current.find(s => s.id === targetId);
+      const groupBBox = getSelectedGroupBoundingBox();
+      if (groupBBox) {
+        const selHandles = getSelectionHandles();
+        const clickedSelHandle = selHandles.find(h => Math.hypot(h.x - gx, h.y - gy) <= 1.8);
+        if (clickedSelHandle) {
+          activeHandleRef.current = clickedSelHandle;
+          draggedShapeRef.current = shapesRef.current.find(s => s.id === selectedShapeIdRef.current) || null;
+          
+          const states = {};
+          selectedShapeIdsRef.current.forEach(id => {
+            const s = shapesRef.current.find(shape => shape.id === id);
+            if (s) {
+              states[s.id] = JSON.parse(JSON.stringify(s));
+            }
+          });
+          dragStartShapeStatesRef.current = states;
+          dragStartGroupBBoxRef.current = groupBBox;
 
-      if (target && target.visible && !target.locked) {
-        const handles = getShapeHandles(target);
-        const clickedHandle = handles.find(h => Math.hypot(h.x - gx, h.y - gy) <= 1.8);
-        if (clickedHandle) {
-          activeHandleRef.current = clickedHandle;
-          draggedShapeRef.current = target;
-          dragStartShapeStateRef.current = JSON.parse(JSON.stringify(target));
-
-          if (clickedHandle.isRotate) {
-            const center = getPivotPoint(target);
-            dragStartAngleRef.current = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
+          if (clickedSelHandle.isRotate) {
+            const pxc = Math.round((groupBBox.x1 + groupBBox.x2) / 2);
+            const pyc = Math.round((groupBBox.y1 + groupBBox.y2) / 2);
+            dragStartAngleRef.current = Math.atan2(gy - pyc, gx - pxc) * 180 / Math.PI;
           }
 
           isDrawingRef.current = true;
           return;
+        }
+      }
+
+      if (selectedShapeIdsRef.current.length === 1) {
+        const targetId = selectedShapeIdRef.current;
+        const target = shapesRef.current.find(s => s.id === targetId);
+
+        if (target && target.visible && !target.locked) {
+          const handles = getShapeHandles(target);
+          const specHandles = handles.filter(h => h.type !== 'rotate_handle');
+          const clickedHandle = specHandles.find(h => Math.hypot(h.x - gx, h.y - gy) <= 1.8);
+          if (clickedHandle) {
+            activeHandleRef.current = clickedHandle;
+            draggedShapeRef.current = target;
+            dragStartShapeStateRef.current = JSON.parse(JSON.stringify(target));
+            isDrawingRef.current = true;
+            return;
+          }
         }
       }
 
@@ -1080,22 +1202,44 @@ export default function App() {
       }
 
       if (clickedShape) {
-        setSelectedShapeId(clickedShape.id);
-        selectedShapeIdRef.current = clickedShape.id;
+        const isAlreadySelected = selectedShapeIdsRef.current.includes(clickedShape.id);
+        let nextSelected;
+        if (e.shiftKey) {
+          if (isAlreadySelected) {
+            nextSelected = selectedShapeIdsRef.current.filter(id => id !== clickedShape.id);
+          } else {
+            nextSelected = [...selectedShapeIdsRef.current, clickedShape.id];
+          }
+        } else {
+          nextSelected = isAlreadySelected ? selectedShapeIdsRef.current : [clickedShape.id];
+        }
+
+        changeSelection(nextSelected);
 
         draggedShapeRef.current = clickedShape;
         dragStartGridPosRef.current = { x: gx, y: gy };
+        
+        // Simpan state awal untuk semua objek terpilih untuk pergeseran berkelompok
+        const states = {};
+        nextSelected.forEach(id => {
+          const s = shapesRef.current.find(shape => shape.id === id);
+          if (s) {
+            states[s.id] = JSON.parse(JSON.stringify(s));
+          }
+        });
+        dragStartShapeStatesRef.current = states;
+        
         dragStartShapeStateRef.current = JSON.parse(JSON.stringify(clickedShape));
         isDrawingRef.current = true;
         renderCanvasDirectly();
       } else {
+        if (!e.shiftKey) {
+          changeSelection([]);
+        }
         isSelectingAreaRef.current = true;
         selectAreaStartRef.current = { x: gx, y: gy };
         selectAreaCurrentRef.current = { x: gx, y: gy };
         isDrawingRef.current = true;
-
-        setSelectedShapeId(null);
-        selectedShapeIdRef.current = null;
         renderCanvasDirectly();
       }
       return;
@@ -1155,21 +1299,90 @@ export default function App() {
       const draggedShape = draggedShapeRef.current;
       const dragStartState = dragStartShapeStateRef.current;
 
-      if (activeHandle && draggedShape && dragStartState) {
-        if (activeHandle.isRotate) {
-          const center = getPivotPoint(draggedShape);
-          const angle = Math.atan2(gy - center.y, gx - center.x) * 180 / Math.PI;
-          const dAngle = angle - dragStartAngleRef.current;
+      if (activeHandle) {
+        if (activeHandle.type.startsWith('scale_')) {
+          const startBBox = dragStartGroupBBoxRef.current;
+          if (startBBox) {
+            const w0 = startBBox.x2 - startBBox.x1;
+            const h0 = startBBox.y2 - startBBox.y1;
 
-          const matrix = multiplyMatrices(
-            translationMatrix(center.x, center.y),
-            multiplyMatrices(rotationMatrix(dAngle), translationMatrix(-center.x, -center.y))
-          );
-          
-          shapesRef.current = shapesRef.current.map(s => s.id === draggedShape.id ? transformShape(dragStartState, matrix) : s);
-          renderCanvasDirectly();
-          return;
+            let px = startBBox.x1;
+            let py = startBBox.y1;
+            if (activeHandle.type === 'scale_br') {
+              px = startBBox.x1; py = startBBox.y1;
+            } else if (activeHandle.type === 'scale_tl') {
+              px = startBBox.x2; py = startBBox.y2;
+            } else if (activeHandle.type === 'scale_tr') {
+              px = startBBox.x1; py = startBBox.y2;
+            } else if (activeHandle.type === 'scale_bl') {
+              px = startBBox.x2; py = startBBox.y1;
+            }
+
+            let sx = 1, sy = 1;
+            if (w0 > 0) {
+              if (activeHandle.type === 'scale_br') sx = (gx - px) / w0;
+              else if (activeHandle.type === 'scale_tl') sx = (px - gx) / w0;
+              else if (activeHandle.type === 'scale_tr') sx = (gx - px) / w0;
+              else if (activeHandle.type === 'scale_bl') sx = (px - gx) / w0;
+            }
+            if (h0 > 0) {
+              if (activeHandle.type === 'scale_br') sy = (gy - py) / h0;
+              else if (activeHandle.type === 'scale_tl') sy = (py - gy) / h0;
+              else if (activeHandle.type === 'scale_tr') sy = (py - gy) / h0;
+              else if (activeHandle.type === 'scale_bl') sy = (gy - py) / h0;
+            }
+
+            sx = Math.max(0.05, sx);
+            sy = Math.max(0.05, sy);
+
+            const matrix = multiplyMatrices(
+              translationMatrix(px, py),
+              multiplyMatrices(scalingMatrix(sx, sy), translationMatrix(-px, -py))
+            );
+
+            shapesRef.current = shapesRef.current.map(s => {
+              if (selectedShapeIdsRef.current.includes(s.id) && !s.locked) {
+                const startState = dragStartShapeStatesRef.current[s.id];
+                if (startState) {
+                  return transformShape(startState, matrix);
+                }
+              }
+              return s;
+            });
+            renderCanvasDirectly();
+            return;
+          }
         }
+
+        if (activeHandle.isRotate) {
+          const bbox = dragStartGroupBBoxRef.current;
+          if (bbox) {
+            const pxc = Math.round((bbox.x1 + bbox.x2) / 2);
+            const pyc = Math.round((bbox.y1 + bbox.y2) / 2);
+            const angle = Math.atan2(gy - pyc, gx - pxc) * 180 / Math.PI;
+            const dAngle = angle - dragStartAngleRef.current;
+
+            const matrix = multiplyMatrices(
+              translationMatrix(pxc, pyc),
+              multiplyMatrices(rotationMatrix(dAngle), translationMatrix(-pxc, -pyc))
+            );
+
+            shapesRef.current = shapesRef.current.map(s => {
+              if (selectedShapeIdsRef.current.includes(s.id) && !s.locked) {
+                const startState = dragStartShapeStatesRef.current[s.id];
+                if (startState) {
+                  return transformShape(startState, matrix);
+                }
+              }
+              return s;
+            });
+            renderCanvasDirectly();
+            return;
+          }
+        }
+      }
+
+      if (activeHandle && draggedShape && dragStartState) {
 
         const type = activeHandle.type;
         if (draggedShape.type === 'line') {
@@ -1201,9 +1414,18 @@ export default function App() {
         const dy = gy - start.y;
 
         const matrix = translationMatrix(dx, dy);
-        const translatedShape = transformShape(dragStartState, matrix);
 
-        shapesRef.current = shapesRef.current.map(s => s.id === draggedShape.id ? translatedShape : s);
+        shapesRef.current = shapesRef.current.map(s => {
+          if (selectedShapeIdsRef.current.includes(s.id) && !s.locked) {
+            const startState = dragStartShapeStatesRef.current[s.id];
+            if (startState) {
+              return transformShape(startState, matrix);
+            }
+          } else if (s.id === draggedShape.id && !s.locked) {
+            return transformShape(dragStartState, matrix);
+          }
+          return s;
+        });
         renderCanvasDirectly();
         return;
       }
@@ -1236,13 +1458,14 @@ export default function App() {
       const dx = ax2 - ax1;
       const dy = ay2 - ay1;
 
-      // If the drag area is very small (treated as a click), deselect
+      // If the drag area is very small (treated as a click), deselect (unless shift is held)
       if (dx < 2 && dy < 2) {
-        setSelectedShapeId(null);
-        selectedShapeIdRef.current = null;
+        if (!e.shiftKey) {
+          changeSelection([]);
+        }
       } else {
-        // Find topmost shape whose bounding box intersects selection bounds
-        let foundShape = null;
+        // Temukan seluruh shape yang berpotongan dengan area seleksi marquee
+        const foundIds = [];
         for (let i = shapesRef.current.length - 1; i >= 0; i--) {
           const shape = shapesRef.current[i];
           if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary' || shape.type === 'eraser') continue;
@@ -1251,19 +1474,29 @@ export default function App() {
           if (bbox) {
             const intersects = bbox.x1 <= ax2 && bbox.x2 >= ax1 && bbox.y1 <= ay2 && bbox.y2 >= ay1;
             if (intersects) {
-              foundShape = shape;
-              break;
+              foundIds.push(shape.id);
             }
           }
         }
 
-        if (foundShape) {
-          setSelectedShapeId(foundShape.id);
-          selectedShapeIdRef.current = foundShape.id;
+        let nextSelected;
+        if (e.shiftKey) {
+          const currentIds = selectedShapeIdsRef.current;
+          const toggled = [...currentIds];
+          foundIds.forEach(id => {
+            const idx = toggled.indexOf(id);
+            if (idx > -1) {
+              toggled.splice(idx, 1);
+            } else {
+              toggled.push(id);
+            }
+          });
+          nextSelected = toggled;
         } else {
-          setSelectedShapeId(null);
-          selectedShapeIdRef.current = null;
+          nextSelected = foundIds;
         }
+
+        changeSelection(nextSelected);
       }
 
       renderCanvasDirectly();
@@ -1316,7 +1549,7 @@ export default function App() {
           visible: true, locked: false
         };
         pushState([...shapes, newShape]);
-        setSelectedShapeId(id);
+        changeSelection([id]);
       }
       polyVerticesRef.current = [];
       isDrawingRef.current = false;
@@ -1391,7 +1624,7 @@ export default function App() {
 
         if (anyModified) {
           pushState(nextShapes);
-          setSelectedShapeId(null);
+          changeSelection([]);
         }
       }
       polyVerticesRef.current = [];
@@ -1476,7 +1709,7 @@ export default function App() {
     if (newShape) {
       const updatedList = [...shapes, newShape];
       pushState(updatedList);
-      setSelectedShapeId(id);
+      changeSelection([id]);
     }
 
     isDrawingRef.current = false;
@@ -1495,7 +1728,7 @@ export default function App() {
     polyVerticesRef.current = [];
     setPolyLength(0);
     isDrawingRef.current = false;
-    setSelectedShapeId(id);
+    changeSelection([id]);
     renderCanvasDirectly();
   };
 
@@ -1572,7 +1805,7 @@ export default function App() {
     }
 
     pushState([...shapes, clone]);
-    setSelectedShapeId(id2);
+    changeSelection([id2]);
   };
 
   const moveLayerUp = (index) => {
@@ -1604,12 +1837,15 @@ export default function App() {
   };
 
   function handleDeleteShape(id) {
-    const updated = shapesRef.current.filter(s => s.id !== id);
+    const targetIds = selectedShapeIdsRef.current.includes(id) 
+      ? selectedShapeIdsRef.current 
+      : [id];
+
+    const updated = shapesRef.current.filter(s => !targetIds.includes(s.id));
     pushState(updated);
-    if (selectedShapeIdRef.current === id) {
-      setSelectedShapeId(null);
-      selectedShapeIdRef.current = null;
-    }
+    
+    const remainingSelected = selectedShapeIdsRef.current.filter(sid => !targetIds.includes(sid));
+    changeSelection(remainingSelected);
   }
 
   const handleRenameShape = (id, newName) => {
@@ -1622,119 +1858,198 @@ export default function App() {
   const DOCS = {
     line: {
       title: "Algoritma Pembentukan Garis (Bresenham)",
-      explanation: "Algoritma Bresenham menghitung koordinat piksel garis lurus dengan menggunakan aritmatika integer murni. Pendekatan ini sangat efisien karena menghindari pembagian atau perkalian float di loop utama. Parameter keputusan 'err' mengontrol langkah piksel berdasarkan kemiringan garis (dx dan dy).",
-      code: `function bresenhamLine(x1, y1, x2, y2) {
+      explanation: "Algoritma Bresenham merasterisasi garis lurus secara cepat menggunakan matematika integer murni tanpa pembagian float. Persamaan keputusan awal didasarkan pada parameter keputusan P_0 = 2*dy - dx. Pada setiap langkah, nilai x dinaikkan. Jika P_k < 0, koordinat berikutnya adalah (x + 1, y) dan P_{k+1} = P_k + 2*dy. Jika P_k >= 0, koordinat berikutnya adalah (x + 1, y + 1) dan P_{k+1} = P_k + 2*dy - 2*dx.",
+      code: `// Persamaan Keputusan Garis Bresenham:
+// P_0 = 2*dy - dx
+// P_{k+1} = P_k + 2*dy (jika P_k < 0)
+// P_{k+1} = P_k + 2*dy - 2*dx (jika P_k >= 0)
+
+function bresenhamLine(x1, y1, x2, y2) {
   const points = [];
   const dx = Math.abs(x2 - x1);
   const dy = Math.abs(y2 - y1);
   const sx = x1 < x2 ? 1 : -1;
   const sy = y1 < y2 ? 1 : -1;
   let err = dx - dy;
-
-  let x = x1;
-  let y = y1;
+  let x = x1; let y = y1;
 
   while (true) {
     points.push({ x, y });
     if (x === x2 && y === y2) break;
-    
     const e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x += sx;
-    }
-    if (e2 < dx) {
-      err += dx;
-      y += sy;
-    }
+    if (e2 > -dy) { err -= dy; x += sx; }
+    if (e2 < dx) { err += dx; y += sy; }
   }
   return points;
 }`
     },
     circle: {
       title: "Algoritma Midpoint Lingkaran & Elips",
-      explanation: "Algoritma Midpoint Lingkaran menentukan titik-titik kurva terdekat dari pusat lingkaran dengan menganalisis posisi relatif titik tengah terhadap kurva. Memanfaatkan 8-way symmetry, algoritma hanya perlu mengkalkulasi satu oktant pertama (x <= y) dan mereplikasikannya ke 7 kuadran lainnya.",
-      code: `function midpointCircle(xc, yc, r) {
+      explanation: "Algoritma Midpoint Lingkaran menentukan koordinat kurva terdekat dengan menganalisis parameter keputusan p_k = 1 - r. Jika p_k < 0, koordinat berikutnya adalah (x + 1, y) dan p_{k+1} = p_k + 2*x + 3. Jika p_k >= 0, koordinat berikutnya adalah (x + 1, y - 1) dan p_{k+1} = p_k + 2*(x - y) + 5. Memanfaatkan simetri 8-bagian (8-way symmetry). Untuk elips, kurva dibagi menjadi Region 1 (kemiringan < 1, parameter keputusan p1_0 = ry^2 - rx^2*ry + 0.25*rx^2) dan Region 2 (kemiringan >= 1, parameter keputusan p2_0 = ry^2*(x0 + 0.5)^2 + rx^2*(y0 - 1)^2 - rx^2*ry^2) dengan plot simetri 4-arah (4-way symmetry).",
+      code: `// Persamaan Lingkaran: x^2 + y^2 = r^2
+// Parameter Awal Midpoint: P_0 = 1 - r
+// P_{k+1} = P_k + 2*x + 3 (jika P_k < 0)
+// P_{k+1} = P_k + 2*(x - y) + 5 (jika P_k >= 0)
+
+function midpointCircle(xc, yc, r) {
   const points = [];
-  let x = 0, y = r;
-  let p = 1 - r;
-
+  let x = 0, y = r, p = 1 - r;
   const plot8 = (xc, yc, x, y) => {
-    points.push({ x: xc + x, y: yc + y });
-    points.push({ x: xc - x, y: yc + y });
-    points.push({ x: xc + x, y: yc - y });
-    points.push({ x: xc - x, y: yc - y });
-    points.push({ x: xc + y, y: yc + x });
-    points.push({ x: xc - y, y: yc + x });
-    points.push({ x: xc + y, y: yc - x });
-    points.push({ x: xc - y, y: yc - x });
+    points.push({ x: xc + x, y: yc + y }, { x: xc - x, y: yc + y },
+                { x: xc + x, y: yc - y }, { x: xc - x, y: yc - y },
+                { x: xc + y, y: yc + x }, { x: xc - y, y: yc + x },
+                { x: xc + y, y: yc - x }, { x: xc - y, y: yc - x });
   };
-
   plot8(xc, yc, x, y);
   while (x < y) {
     x++;
     if (p < 0) p += 2 * x + 1;
-    else {
-      y--;
-      p += 2 * (x - y) + 1;
-    }
+    else { y--; p += 2 * (x - y) + 1; }
     plot8(xc, yc, x, y);
   }
   return points;
 }`
     },
     fill: {
-      title: "Algoritma Pewarnaan & Arsir Area (Flood Fill)",
-      explanation: "Flood Fill mewarnai piksel bertetangga yang memiliki warna target awal yang sama. Diimplementasikan menggunakan struktur antrian (Queue BFS) untuk memproses piksel secara horizontal/vertikal (4-way adjacency). Struktur iteratif ini aman dari stack overflow dibandingkan rekursi langsung.",
-      code: `function floodFill(gridMap, startX, startY, fillColor, hatchStyle) {
-  const targetColor = getCellColor(startX, startY);
-  if (targetColor === fillColor) return;
+      title: "Algoritma Pewarnaan & Arsir Area (Flood Fill BFS)",
+      explanation: "Queue-based BFS Flood Fill mewarnai piksel tetangga (4-way adjacency) dengan antrean iteratif untuk mencegah Stack Overflow. Pola arsir (hatching) dihitung menggunakan modulo koordinat grid (gx, gy) saat mewarnai piksel:\n" +
+        "- Solid: Mewarnai setiap sel secara padat.\n" +
+        "- Arsir Diagonal: Terwarnai jika (gx + gy) % 4 === 0\n" +
+        "- Arsir Horizontal: Terwarnai jika gy % 4 === 0\n" +
+        "- Arsir Vertikal: Terwarnai jika gx % 4 === 0\n" +
+        "- Arsir Silang (Cross Hatch): Terwarnai jika (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0",
+      code: `// Pola Modulo Arsir (Hatching Formulas):
+// - Diagonal: (gx + gy) % 4 === 0
+// - Horizontal: gy % 4 === 0
+// - Vertikal: gx % 4 === 0
+// - Silang: (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0
 
-  const queue = [[startX, startY]];
-  const visited = new Set([\`\${startX},\${startY}\`]);
-
+function run32FloodFill(buf32, startX, startY, fillColorUint, w, h, scale, cols, rows, hatchStyle) {
+  const queue = [startY * cols + startX];
+  const visited = new Uint8Array(cols * rows);
+  visited[startY * cols + startX] = 1;
   while (queue.length > 0) {
-    const [cx, cy] = queue.shift();
-    
-    // Periksa pola arsir diagonal / vertikal / silang
-    let shouldPaint = true;
-    if (hatchStyle === 'diagonal') shouldPaint = (cx + cy) % 4 === 0;
-
-    if (shouldPaint) setCellColor(cx, cy, fillColor);
-
-    const neighbors = [
-      [cx + 1, cy], [cx - 1, cy],
-      [cx, cy + 1], [cx, cy - 1]
-    ];
-
-    for (const [nx, ny] of neighbors) {
-      const key = \`\${nx},\${ny}\`;
-      if (!visited.has(key) && getCellColor(nx, ny) === targetColor) {
-        visited.add(key);
-        queue.push([nx, ny]);
-      }
-    }
+    const idx = queue.shift();
+    const cx = idx % cols; const cy = Math.floor(idx / cols);
+    setValWithHatch(cx, cy, fillColorUint, hatchStyle);
+    // Masukkan tetangga 4-way yang warnanya sama ke dalam queue...
   }
 }`
     },
+    shapes: {
+      title: "Formulasi 12 Primitives Geometri",
+      explanation: "Seluruh geometri di MiniPaint didefinisikan secara matematis melalui koordinat titik:\n" +
+        "- Line: (x1,y1) ke (x2,y2)\n" +
+        "- Circle/Ellipse: Titik pusat (xc, yc) dengan jari-jari r atau rx & ry\n" +
+        "- Rectangle: Poligon 4 titik: TL, TR, BR, BL\n" +
+        "- Triangle: Poligon 3 titik sama kaki: Puncak di (xc, y1), kaki di (x2,y2) & (x1,y2)\n" +
+        "- Diamond: Belah ketupat berbasis 4 koordinat tengah sisi bounding box\n" +
+        "- Right Arrow: Poligon 7 titik dengan koordinat proporsional terhadap bounding box\n" +
+        "- 5-point Star: Poligon 10 titik berseling antara radius luar (W/2) dan radius dalam (W/5) dengan sudut theta_i = i * PI / 5 - PI / 2\n" +
+        "- Heart: Kurva parametrik poligon 40 titik berdasarkan persamaan: x = 16*sin(t)^3, y = -(13*cos(t) - 5*cos(2t) - 2*cos(3t) - cos(4t))\n" +
+        "- Freehand Pencil: Menggabungkan koordinat sapuan kuas bebas yang dihubungkan garis Bresenham\n" +
+        "- Points: Daftar koordinat piksel absolut dari hasil pemecahan penghapus destruktif",
+      code: `// Persamaan Parametrik Jantung (Heart Curve):
+// x(t) = 16 * sin(t)^3
+// y(t) = -(13*cos(t) - 5*cos(2*t) - 2*cos(3*t) - cos(4*t))
+// t dalam rentang [0, 2*PI]
+
+function generateHeartVertices(xc, yc, W, H) {
+  const v = [];
+  for (let i = 0; i < 40; i++) {
+    const t = i * 2 * Math.PI / 40;
+    const hx = 16 * Math.pow(Math.sin(t), 3);
+    const hy = -(13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+    v.push({ x: Math.round(xc + hx * (W / 32)), y: Math.round(yc + hy * (H / 29)) });
+  }
+  return v;
+}`
+    },
     matrix: {
-      title: "Transformasi Homogen 2D 3x3",
-      explanation: "Untuk melakukan transformasi gabungan (Translasi, Rotasi, Skala, Shear, Mirror) tanpa kehilangan koordinat absolut, kita merepresentasikan titik 2D dalam bentuk homogen [x, y, 1]^T. Seluruh transformasi dilakukan melalui perkalian matriks 3x3 homogen.",
-      code: `// Shearing Matriks 2D Homogen
-function shearingMatrix(shx, shy) {
-  return [
-    [1, shx, 0],
-    [shy, 1, 0],
-    [0,   0, 1]
-  ];
-}
-// Reflection (Pencerminan) Matriks 2D Homogen
-function reflectionMatrix(refX, refY) {
-  return [
-    [refY ? -1 : 1, 0, 0],
-    [0, refX ? -1 : 1, 0],
-    [0, 0, 1]
-  ];
+      title: "Matriks Transformasi Homogen 2D 3x3",
+      explanation: "Seluruh transformasi objek diselesaikan menggunakan koordinat homogen [x, y, 1]^T dan dikalikan dengan matriks 3x3. Untuk melakukan transformasi (seperti Rotasi theta atau Skala sx,sy) terhadap titik pivot kustom (px, py), koordinat objek dipindahkan ke origin (0,0), ditransformasikan, lalu dipindahkan kembali ke pivot awal:\n" +
+        "M_total = T(px, py) * M_transform * T(-px, -py). Shearing menggeser koordinat searah sumbu X (faktor shx) atau Y (faktor shy). Mirror mencerminkan koordinat terhadap sumbu X, Y, atau Origin kanvas.",
+      code: `// 1. Translasi T(tx, ty):
+// | 1  0  tx |
+// | 0  1  ty |
+// | 0  0   1 |
+
+// 2. Rotasi R(theta):
+// | cos(a) -sin(a)  0 |
+// | sin(a)  cos(a)  0 |
+// |   0       0     1 |
+
+// 3. Penskalaan S(sx, sy):
+// | sx  0   0 |
+// | 0   sy  0 |
+// | 0   0   1 |
+
+// 4. Shearing (Kemiringan) Sh(shx, shy):
+// |  1  shx  0 |
+// | shy  1   0 |
+// |  0   0   1 |
+
+// 5. Pencerminan (Reflection):
+// Sumbu X: | 1  0  0 |   Sumbu Y: | -1  0  0 |
+//          | 0 -1  0 |            |  0  1  0 |
+//          | 0  0  1 |            |  0  0  1 |`
+    },
+    animation: {
+      title: "Sistem Animasi & Interpolasi Per Bingkai",
+      explanation: "Sistem animasi memperbarui properti transformasi objek terpilih pada setiap siklus tick timer:\n" +
+        "- Translasi: Menambahkan nilai vx dan vy ke koordinat objek pada setiap tick. Jika menabrak batas kanvas (X_min, Y_min, X_max, Y_max) dalam mode Bounce, arah kecepatan dibalik: vx = -vx atau vy = -vy.\n" +
+        "- Rotasi: Sudut theta ditambahkan secara konstan pada setiap frame, dan matriks rotasi homogen 3x3 diaplikasikan ulang terhadap titik pivot pivot (T * R * T^-1) agar preview objek berputar dinamis.",
+      code: `// Rumus Batasan Tabrakan Animasi Memantul (Bounce):
+// if (x + dx - pad < 0 || x + dx + pad > canvasWidth) vx = -vx;
+// if (y + dy - pad < 0 || y + dy + pad > canvasHeight) vy = -vy;
+
+// Update koordinat translasi per frame:
+// x_baru = x_lama + vx * kecepatan
+// y_baru = y_lama + vy * kecepatan`
+    },
+    eraser: {
+      title: "Penghapus Destruktif & BFS Connected Components",
+      explanation: "Penghapus bekerja secara destruktif pada tingkat piksel koordinat: sapuan kuas merasterisasi posisi lintasan (lebar 16px) menjadi set piksel terhapus. Objek terhapus dikurangi pikselnya dan diubah tipenya menjadi 'points'. Jika penghapusan memutus objek menjadi beberapa bagian terpisah, Breadth-First Search (BFS) 8-arah (8-adjacency) mendeteksi pulau-pulau piksel tersisa dan memecahnya menjadi objek mandiri baru (Part 1, Part 2, dst) yang masing-masing tetap mendukung manipulasi matriks 3x3.",
+      code: `// BFS 8-Adjacency untuk pemisahan pulau piksel:
+function splitPointsIntoComponents(points) {
+  const pointMap = new Map();
+  points.forEach(pt => pointMap.set(\`\${pt.x},\${pt.y}\`, pt));
+  const components = [];
+  while (pointMap.size > 0) {
+    const startPt = pointMap.get(pointMap.keys().next().value);
+    const queue = [startPt]; const comp = [];
+    while (queue.length > 0) {
+      const curr = queue.shift(); comp.push(curr);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const key = \`\${curr.x + dx},\${curr.y + dy}\`;
+          if (pointMap.has(key)) {
+            queue.push(pointMap.get(key));
+            pointMap.delete(key);
+          }
+        }
+      }
+    }
+    components.push(comp);
+  }
+  return components;
+}`
+    },
+    selection: {
+      title: "Seleksi Canva-Style & Ray-Casting Polygon",
+      explanation: "Fitur seleksi mendeteksi objek di bawah kursor dengan toleransi Euclidean jarak garis tipis (Math.hypot(pt.x - gx, pt.y - gy) <= selectTolerance) dengan toleransi dinamis (8px). Untuk area tertutup, algoritma Ray-Casting Even-Odd menghitung persilangan garis horizontal untuk mendeteksi apakah titik klik berada di dalam poligon. Drag area seleksi (marquee) menyeleksi semua objek yang bounding box-nya tumpang tindih dengan area seret, dan menekan Shift memungkinkan penambahan/pengurangan seleksi kelompok secara fleksibel.",
+      code: `// Algoritma Ray-Casting Point-in-Polygon (Even-Odd Rule):
+function isPointInPolygon(gx, gy, vertices) {
+  let inside = false;
+  const v = vertices;
+  for (let k = 0, l = v.length - 1; k < v.length; l = k++) {
+    const xi = v[k].x, yi = v[k].y;
+    const xj = v[l].x, yj = v[l].y;
+    const intersect = ((yi > gy) !== (yj > gy))
+        && (gx < (xj - xi) * (gy - yi) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }`
     }
   };
@@ -2310,8 +2625,19 @@ function reflectionMatrix(refX, refY) {
                 return (
                   <div 
                     key={s.id} 
-                    className={`object-item ${selectedShapeId === s.id ? 'selected' : ''}`}
-                    onClick={() => setSelectedShapeId(s.id)}
+                    className={`object-item ${selectedShapeIds.includes(s.id) ? 'selected' : ''}`}
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        const isAlreadySelected = selectedShapeIds.includes(s.id);
+                        if (isAlreadySelected) {
+                          changeSelection(selectedShapeIds.filter(id => id !== s.id));
+                        } else {
+                          changeSelection([...selectedShapeIds, s.id]);
+                        }
+                      } else {
+                        changeSelection([s.id]);
+                      }
+                    }}
                   >
                     <div className="obj-info">
                       <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }} title="Tampilkan/Sembunyikan">
@@ -2396,7 +2722,11 @@ function reflectionMatrix(refX, refY) {
               <button className={`doc-nav-item ${activeDocTab === 'line' ? 'active' : ''}`} onClick={() => setActiveDocTab('line')}>Garis</button>
               <button className={`doc-nav-item ${activeDocTab === 'circle' ? 'active' : ''}`} onClick={() => setActiveDocTab('circle')}>Midpoint</button>
               <button className={`doc-nav-item ${activeDocTab === 'fill' ? 'active' : ''}`} onClick={() => setActiveDocTab('fill')}>Flood</button>
+              <button className={`doc-nav-item ${activeDocTab === 'shapes' ? 'active' : ''}`} onClick={() => setActiveDocTab('shapes')}>Geometri</button>
               <button className={`doc-nav-item ${activeDocTab === 'matrix' ? 'active' : ''}`} onClick={() => setActiveDocTab('matrix')}>Matriks</button>
+              <button className={`doc-nav-item ${activeDocTab === 'animation' ? 'active' : ''}`} onClick={() => setActiveDocTab('animation')}>Animasi</button>
+              <button className={`doc-nav-item ${activeDocTab === 'eraser' ? 'active' : ''}`} onClick={() => setActiveDocTab('eraser')}>Penghapus</button>
+              <button className={`doc-nav-item ${activeDocTab === 'selection' ? 'active' : ''}`} onClick={() => setActiveDocTab('selection')}>Seleksi</button>
             </nav>
 
             <div className="doc-content">

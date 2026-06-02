@@ -679,13 +679,15 @@ canvas {
 
 .doc-nav {
   display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
   background-color: var(--bg-panel);
   border-bottom: 1px solid var(--border-color);
-  padding: 0 0.5rem;
+  padding: 0.25rem 0.5rem;
 }
 
 .doc-nav-item {
-  padding: 0.6rem 0.8rem;
+  padding: 0.4rem 0.6rem;
   background: transparent;
   border: none;
   color: var(--text-muted);

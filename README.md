@@ -13,9 +13,9 @@ Seluruh piksel digambar secara manual tanpa menggunakan fungsi `canvas.getContex
 *   **Bresenham Line**: Penggambaran garis lurus efisien menggunakan aritmatika bilangan bulat murni.
 *   **Midpoint Circle**: Penggambaran lingkaran presisi menggunakan metode midpoint dan simetri 8 bagian (*8-way symmetry*).
 *   **Midpoint Ellipse**: Penggambaran elips dengan pembagian Region 1 dan Region 2 menggunakan simetri 4 bagian (*4-way symmetry*).
-*   **11 Bentuk Geometri**: Mendukung penggambaran Pencil (Freehand), Garis, Lingkaran, Elips, Kotak, Segitiga, Belah Ketupat, Panah, Bintang 5, Jantung (Parametrik), dan Polygon Bebas (Click-to-draw).
+*   **12 Bentuk Geometri**: Mendukung penggambaran Pencil (Freehand), Eraser (Penghapus), Garis, Lingkaran, Elips, Kotak, Segitiga, Belah Ketupat, Panah, Bintang 5, Jantung (Parametrik), dan Polygon Bebas (Click-to-draw).
 
-### 2. Pewarnaan & Pola Arsir (Hatch Fills)
+### 2. Pewarnaan, Pola Arsir (Hatch Fills) & Penghapus Bebas
 Menggunakan algoritma pengisian berbasis antrian **Queue-based BFS (Breadth-First Search)** untuk mencegah *Call Stack Overflow*:
 *   **Flood Fill**: Mewarnai seluruh area tertutup dari titik awal yang memiliki kesamaan warna piksel.
 *   **Boundary Fill**: Mewarnai area tertutup hingga menyentuh piksel dengan batas warna tertentu.
@@ -25,6 +25,11 @@ Menggunakan algoritma pengisian berbasis antrian **Queue-based BFS (Breadth-Firs
     *   *Arsir Horizontal*: Pola garis mendatar (`y % 4 === 0`).
     *   *Arsir Vertikal*: Pola garis tegak (`x % 4 === 0`).
     *   *Arsir Silang (Cross Hatch)*: Pola kotak-kotak silang.
+*   **Penghapus Destruktif & Pemecahan Bentuk (Connected Component Splitting)**:
+    *   **Pengurangan Piksel**: Menghapus piksel bentuk geometri secara langsung (destruktif) saat kuas penghapus (lebar 16px) diseret melewati objek.
+    *   **Konversi Vektor ke Piksel**: Objek geometri yang terhapus dikonversi menjadi daftar koordinat piksel (`type: 'points'`) berisi sisa piksel yang tidak terhapus.
+    *   **Pemisahan Otomatis dengan BFS**: Jika penghapusan memotong objek menjadi bagian yang terpisah, algoritma BFS (Breadth-First Search) akan mendeteksi komponen-komponen terhubung tersebut secara otomatis dan memecahnya menjadi objek-objek mandiri baru di dalam daftar lapisan (layer).
+    *   **Transformasi Homogen pada Kumpulan Piksel**: Objek piksel yang dimodifikasi (`points`) tetap mendukung translasi, rotasi, penskalaan, kemiringan, dan pencerminan secara presisi lewat perkalian matriks 3x3 homogen pada tiap koordinat pikselnya. Bagian yang terhapus akan bergeser mengikuti objek tersebut secara permanen.
 
 ### 3. Transformasi Matriks 2D Homogen (Matriks 3x3) & Fitur Seleksi
 Semua koordinat objek direpresentasikan dalam koordinat homogen $[x, y, 1]^T$ untuk menerapkan transformasi gabungan secara terpadu melalui perkalian matriks $3 \times 3$:

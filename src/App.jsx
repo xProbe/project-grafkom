@@ -13,6 +13,98 @@ import {
   reflectionMatrix
 } from './mathUtils';
 
+// --- HELPER UNTUK MENDAPATKAN PIKSEL DARI BENTUK GEOMETRI ---
+const getShapePixels = (shape) => {
+  let points = [];
+  if (shape.type === 'line') {
+    points = bresenhamLine(shape.x1, shape.y1, shape.x2, shape.y2);
+  } else if (shape.type === 'circle') {
+    points = midpointCircle(shape.xc, shape.yc, shape.r);
+  } else if (shape.type === 'ellipse') {
+    points = midpointEllipse(shape.xc, shape.yc, shape.rx, shape.ry);
+  } else if (shape.type === 'polygon') {
+    const v = shape.vertices;
+    if (v && v.length > 0) {
+      if (v.length === 1) {
+        points.push(v[0]);
+      } else {
+        for (let i = 0; i < v.length; i++) {
+          const p1 = v[i];
+          const p2 = v[(i + 1) % v.length];
+          if (i < v.length - 1 || shape.closed) {
+            points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
+          }
+        }
+      }
+    }
+  } else if (shape.type === 'points') {
+    return [...shape.points];
+  }
+
+  // Terapkan ketebalan garis (thickness offsets)
+  const thickPoints = [];
+  const thickness = shape.thickness || 1;
+  const offset = Math.floor(thickness / 2);
+  const seen = new Set();
+
+  points.forEach(pt => {
+    for (let dx = -offset; dx <= offset; dx++) {
+      for (let dy = -offset; dy <= offset; dy++) {
+        const px = Math.round(pt.x + dx);
+        const py = Math.round(pt.y + dy);
+        const key = `${px},${py}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          thickPoints.push({ x: px, y: py });
+        }
+      }
+    }
+  });
+
+  return thickPoints;
+};
+
+// --- HELPER BFS UNTUK MEMECAH KUMPULAN PIKSEL MENJADI OBJEK TERPISAH (CONNECTED COMPONENTS) ---
+const splitPointsIntoComponents = (points) => {
+  const pointMap = new Map();
+  points.forEach(pt => {
+    pointMap.set(`${pt.x},${pt.y}`, pt);
+  });
+
+  const components = [];
+
+  while (pointMap.size > 0) {
+    const startKey = pointMap.keys().next().value;
+    const startPt = pointMap.get(startKey);
+    pointMap.delete(startKey);
+
+    const queue = [startPt];
+    const comp = [];
+
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      comp.push(curr);
+
+      // Cek 8-tetangga terdekat (8-connectivity)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = curr.x + dx;
+          const ny = curr.y + dy;
+          const key = `${nx},${ny}`;
+          if (pointMap.has(key)) {
+            queue.push(pointMap.get(key));
+            pointMap.delete(key);
+          }
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  return components;
+};
+
 // --- GEOMETRIC SHAPE TRANSFORMATION (APPLIES 3X3 HOMOGENEOUS MATRIX) ---
 function transformShape(shape, M) {
   const clone = JSON.parse(JSON.stringify(shape));
@@ -37,8 +129,13 @@ function transformShape(shape, M) {
     const pry = applyMatrixToPoint(M, shape.xc, shape.yc + shape.ry);
     clone.rx = Math.round(Math.hypot(prx.x - pc.x, prx.y - pc.y));
     clone.ry = Math.round(Math.hypot(pry.x - pc.x, pry.y - pc.y));
-  } else if (shape.type === 'polygon') {
+  } else if (shape.type === 'polygon' || shape.type === 'eraser') {
     clone.vertices = shape.vertices.map(v => {
+      const pv = applyMatrixToPoint(M, v.x, v.y);
+      return { x: Math.round(pv.x), y: Math.round(pv.y) };
+    });
+  } else if (shape.type === 'points') {
+    clone.points = shape.points.map(v => {
       const pv = applyMatrixToPoint(M, v.x, v.y);
       return { x: Math.round(pv.x), y: Math.round(pv.y) };
     });
@@ -184,7 +281,7 @@ export default function App() {
   // --- KANVAS RESOLUSI & VIEWPORT ---
   const [canvasWidth, setCanvasWidth] = useState(800);
   const [canvasHeight, setCanvasHeight] = useState(600);
-  const [gridScale, setGridScale] = useState(8);
+  const [gridScale, setGridScale] = useState(1);
   const [showGridLines, setShowGridLines] = useState(true);
   const [canvasTheme, setCanvasTheme] = useState('transparent'); // light | dark | transparent
   const [sketchyMode, setSketchyMode] = useState(false);
@@ -193,7 +290,7 @@ export default function App() {
   // --- ATRIBUT PRIMITIF & KANVAS ---
   const [activeTool, setActiveTool] = useState('line-bresenham');
   const [strokeColor, setStrokeColor] = useState('#8b5cf6');
-  const [lineWidth, setLineWidth] = useState(1);
+  const [lineWidth, setLineWidth] = useState(3);
   const [lineType, setLineType] = useState('solid'); // solid | dashed | dotted
   const [grayscaleAmount, setGrayscaleAmount] = useState(0);
 
@@ -227,16 +324,43 @@ export default function App() {
       id: 'default-line-1',
       name: 'Garis Bresenham',
       type: 'line',
-      x1: 15, y1: 15, x2: 45, y2: 35,
-      color: '#8b5cf6', thickness: 2, lineType: 'solid',
+      x1: 100, y1: 100, x2: 300, y2: 300,
+      color: '#8b5cf6', thickness: 3, lineType: 'solid',
       visible: true, locked: false
     },
     {
       id: 'default-circle-1',
       name: 'Lingkaran Midpoint',
       type: 'circle',
-      xc: 75, yc: 35, r: 15,
-      color: '#10b981', thickness: 1, lineType: 'dashed',
+      xc: 500, yc: 200, r: 80,
+      color: '#10b981', thickness: 2, lineType: 'dashed',
+      visible: true, locked: false
+    },
+    {
+      id: 'default-rect-1',
+      name: 'Kotak Geometri',
+      type: 'polygon',
+      vertices: [{ x: 150, y: 350 }, { x: 350, y: 350 }, { x: 350, y: 500 }, { x: 150, y: 500 }],
+      closed: true,
+      color: '#3b82f6', thickness: 3, lineType: 'solid',
+      visible: true, locked: false
+    },
+    {
+      id: 'default-fill-1',
+      name: 'Arsir Diagonal Kotak',
+      type: 'flood',
+      x: 250, y: 425,
+      color: '#3b82f6',
+      hatchStyle: 'diagonal',
+      visible: true, locked: false
+    },
+    {
+      id: 'default-star-1',
+      name: 'Bintang 5 Titik',
+      type: 'polygon',
+      vertices: [{ x: 550, y: 355 }, { x: 566, y: 402 }, { x: 617, y: 403 }, { x: 577, y: 434 }, { x: 591, y: 482 }, { x: 550, y: 453 }, { x: 509, y: 482 }, { x: 523, y: 434 }, { x: 483, y: 403 }, { x: 534, y: 402 }],
+      closed: true,
+      color: '#f59e0b', thickness: 2, lineType: 'solid',
       visible: true, locked: false
     }
   ]);
@@ -386,7 +510,7 @@ export default function App() {
         x1: shape.xc - shape.rx, y1: shape.yc - shape.ry,
         x2: shape.xc + shape.rx, y2: shape.yc + shape.ry
       };
-    } else if (shape.type === 'polygon') {
+    } else if (shape.type === 'polygon' || shape.type === 'eraser') {
       if (!shape.vertices || shape.vertices.length === 0) return null;
       const xs = shape.vertices.map(v => v.x);
       const ys = shape.vertices.map(v => v.y);
@@ -432,7 +556,7 @@ export default function App() {
       list.push({ type: 'xc_yc', x: shape.xc, y: shape.yc, isCenter: true });
       list.push({ type: 'rx_handle', x: shape.xc + shape.rx, y: shape.yc });
       list.push({ type: 'ry_handle', x: shape.xc, y: shape.yc - shape.ry });
-    } else if (shape.type === 'polygon') {
+    } else if (shape.type === 'polygon' || shape.type === 'eraser') {
       shape.vertices.forEach((pt, idx) => {
         list.push({ type: `vertex_${idx}`, x: pt.x, y: pt.y, idx });
       });
@@ -518,8 +642,15 @@ export default function App() {
 
     const rasterizeObject = (shape, customColor = null, customLineType = null) => {
       let points = [];
-      const colorInt = customColor !== null ? customColor : getProcessedColorUint(shape.color);
+      let colorInt = customColor !== null ? customColor : getProcessedColorUint(shape.color);
       const isSketchy = sketchyModeRef.current;
+
+      if (shape.type === 'eraser') {
+        const theme = canvasThemeRef.current;
+        if (theme === 'dark') colorInt = 0xff160f0c;
+        else if (theme === 'light') colorInt = 0xffffffff;
+        else colorInt = null; // flag to compute checkerboard per pixel inside plot loop
+      }
 
       if (shape.type === 'line') {
         points = bresenhamLine(shape.x1, shape.y1, shape.x2, shape.y2);
@@ -527,20 +658,26 @@ export default function App() {
         points = midpointCircle(shape.xc, shape.yc, shape.r);
       } else if (shape.type === 'ellipse') {
         points = midpointEllipse(shape.xc, shape.yc, shape.rx, shape.ry);
-      } else if (shape.type === 'polygon') {
+      } else if (shape.type === 'polygon' || shape.type === 'eraser') {
         const v = shape.vertices;
         if (v && v.length > 0) {
-          for (let i = 0; i < v.length; i++) {
-            const p1 = v[i];
-            const p2 = v[(i + 1) % v.length];
-            if (i < v.length - 1 || shape.closed) {
-              points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
+          if (v.length === 1) {
+            points.push(v[0]);
+          } else {
+            for (let i = 0; i < v.length; i++) {
+              const p1 = v[i];
+              const p2 = v[(i + 1) % v.length];
+              if (i < v.length - 1 || shape.closed) {
+                points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
+              }
             }
           }
         }
+      } else if (shape.type === 'points') {
+        points = shape.points;
       }
 
-      const thickness = shape.thickness || 1;
+      const thickness = shape.type === 'points' ? 1 : (shape.thickness || 1);
       const style = customLineType !== null ? customLineType : (shape.lineType || 'solid');
 
       points.forEach((pt, idx) => {
@@ -559,15 +696,32 @@ export default function App() {
         const offset = Math.floor(thickness / 2);
         for (let dx = -offset; dx <= offset; dx++) {
           for (let dy = -offset; dy <= offset; dy++) {
-            plot32(rx + dx, ry + dy, colorInt);
+            let pixelColor = colorInt;
+            if (shape.type === 'eraser' && colorInt === null) {
+              // checkerboard transparent background eraser color
+              const tx = rx + dx;
+              const ty = ry + dy;
+              const px = tx * scale;
+              const py = ty * scale;
+              const isEven = (Math.floor(px / 16) + Math.floor(py / 16)) % 2 === 0;
+              pixelColor = isEven ? 0xffeaeaea : 0xffffffff;
+            }
+            plot32(rx + dx, ry + dy, pixelColor);
           }
         }
       });
     };
 
-    // A. Gambar seluruh shapes
+    // A. Gambar seluruh shapes non-eraser
     shapesRef.current.forEach(shape => {
-      if (shape.visible && shape.type !== 'flood' && shape.type !== 'boundary') {
+      if (shape.visible && shape.type !== 'flood' && shape.type !== 'boundary' && shape.type !== 'eraser') {
+        rasterizeObject(shape);
+      }
+    });
+
+    // B. Gambar seluruh eraser shapes agar menimpa shapes lain di bawahnya secara absolut
+    shapesRef.current.forEach(shape => {
+      if (shape.visible && shape.type === 'eraser') {
         rasterizeObject(shape);
       }
     });
@@ -594,6 +748,8 @@ export default function App() {
         previewShape = { type: 'ellipse', xc: start.x, yc: start.y, rx, ry, color: sColor, thickness: sWidth, lineType: sType };
       } else if (tool === 'pencil') {
         previewShape = { type: 'polygon', vertices: polyVerticesRef.current, closed: false, color: sColor, thickness: sWidth, lineType: sType };
+      } else if (tool === 'eraser') {
+        previewShape = { type: 'eraser', vertices: polyVerticesRef.current, closed: false, color: '#ffffff', thickness: 16, lineType: 'solid' };
       }
 
       if (previewShape) {
@@ -727,7 +883,24 @@ export default function App() {
 
   useEffect(() => {
     renderCanvasDirectly();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shapes, canvasWidth, canvasHeight, gridScale, showGridLines, grayscaleAmount, selectedShapeId, pivotMode, customPivotX, customPivotY, showReflectionPreview, reflectionAxis, canvasTheme]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const tag = document.activeElement.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+        if (selectedShapeIdRef.current !== null) {
+          handleDeleteShape(selectedShapeIdRef.current);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
 
 
@@ -781,6 +954,7 @@ export default function App() {
       cancelAnimationFrame(animId);
       setShapes([...shapesRef.current]);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlaying, animationType, animationSpeed]);
 
   // --- CANVA MOUSE INTERACTION ---
@@ -851,9 +1025,11 @@ export default function App() {
       }
 
       let clickedShape = null;
+      const selectTolerance = Math.max(1.5, 8 / scale);
+
       for (let i = shapesRef.current.length - 1; i >= 0; i--) {
         const shape = shapesRef.current[i];
-        if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary') continue;
+        if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary' || shape.type === 'eraser') continue;
 
         let points = [];
         if (shape.type === 'line') points = bresenhamLine(shape.x1, shape.y1, shape.x2, shape.y2);
@@ -867,9 +1043,36 @@ export default function App() {
               points = points.concat(bresenhamLine(p1.x, p1.y, p2.x, p2.y));
             }
           }
+        } else if (shape.type === 'points') {
+          points = shape.points;
         }
 
-        const isFound = points.some(pt => Math.round(pt.x) === gx && Math.round(pt.y) === gy);
+        // 1. Check outline proximity (with dynamic pixel-equivalent tolerance)
+        let isFound = points.some(pt => Math.hypot(pt.x - gx, pt.y - gy) <= selectTolerance);
+
+        // 2. Check inside closed shapes (containment hits)
+        if (!isFound) {
+          if (shape.type === 'circle') {
+            isFound = Math.hypot(gx - shape.xc, gy - shape.yc) <= shape.r;
+          } else if (shape.type === 'ellipse') {
+            const dx = (gx - shape.xc) / shape.rx;
+            const dy = (gy - shape.yc) / shape.ry;
+            isFound = (dx * dx + dy * dy) <= 1.0;
+          } else if (shape.type === 'polygon' && shape.closed) {
+            // Ray-casting point-in-polygon containment test
+            let inside = false;
+            const v = shape.vertices;
+            for (let k = 0, l = v.length - 1; k < v.length; l = k++) {
+              const xi = v[k].x, yi = v[k].y;
+              const xj = v[l].x, yj = v[l].y;
+              const intersect = ((yi > gy) !== (yj > gy))
+                  && (gx < (xj - xi) * (gy - yi) / (yj - yi) + xi);
+              if (intersect) inside = !inside;
+            }
+            isFound = inside;
+          }
+        }
+
         if (isFound) {
           clickedShape = shape;
           break;
@@ -898,10 +1101,11 @@ export default function App() {
       return;
     }
 
-    if (tool === 'pencil') {
+    if (tool === 'pencil' || tool === 'eraser') {
       isDrawingRef.current = true;
       polyVerticesRef.current = [{ x: gx, y: gy }];
       setPolyLength(1);
+      renderCanvasDirectly();
       return;
     }
 
@@ -1004,7 +1208,7 @@ export default function App() {
         return;
       }
 
-      if (activeToolRef.current === 'pencil') {
+      if (activeToolRef.current === 'pencil' || activeToolRef.current === 'eraser') {
         const list = polyVerticesRef.current;
         const last = list[list.length - 1];
         if (!last || last.x !== gx || last.y !== gy) {
@@ -1041,7 +1245,7 @@ export default function App() {
         let foundShape = null;
         for (let i = shapesRef.current.length - 1; i >= 0; i--) {
           const shape = shapesRef.current[i];
-          if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary') continue;
+          if (!shape.visible || shape.locked || shape.type === 'flood' || shape.type === 'boundary' || shape.type === 'eraser') continue;
 
           const bbox = getShapeBoundingBox(shape);
           if (bbox) {
@@ -1103,7 +1307,7 @@ export default function App() {
 
     if (tool === 'pencil') {
       const list = polyVerticesRef.current;
-      if (list.length >= 2) {
+      if (list.length >= 1) {
         const id = `pencil-${Date.now()}`;
         const newShape = {
           id, name: `Freehand Sketch [${shapes.length + 1}]`,
@@ -1113,6 +1317,82 @@ export default function App() {
         };
         pushState([...shapes, newShape]);
         setSelectedShapeId(id);
+      }
+      polyVerticesRef.current = [];
+      isDrawingRef.current = false;
+      renderCanvasDirectly();
+      return;
+    }
+
+    if (tool === 'eraser') {
+      const list = polyVerticesRef.current;
+      if (list.length >= 1) {
+        // 1. Dapatkan semua koordinat yang dilalui kuas penghapus berukuran R=8
+        const R = 8;
+        const erasedSet = new Set();
+        let strokePoints = [];
+        
+        if (list.length === 1) {
+          strokePoints.push(list[0]);
+        } else {
+          for (let i = 0; i < list.length - 1; i++) {
+            strokePoints = strokePoints.concat(bresenhamLine(list[i].x, list[i].y, list[i + 1].x, list[i + 1].y));
+          }
+        }
+        
+        strokePoints.forEach(pt => {
+          for (let dx = -R; dx <= R; dx++) {
+            for (let dy = -R; dy <= R; dy++) {
+              if (dx * dx + dy * dy <= R * R) {
+                erasedSet.add(`${pt.x + dx},${pt.y + dy}`);
+              }
+            }
+          }
+        });
+
+        // 2. Lakukan penghapusan secara destruktif pada setiap bentuk geometri yang ada
+        const nextShapes = [];
+        let anyModified = false;
+
+        shapes.forEach(shape => {
+          if (shape.type === 'flood' || shape.type === 'boundary') {
+            nextShapes.push(shape);
+            return;
+          }
+
+          const shapePixels = getShapePixels(shape);
+          const remainingPixels = shapePixels.filter(pt => !erasedSet.has(`${pt.x},${pt.y}`));
+
+          if (remainingPixels.length < shapePixels.length) {
+            anyModified = true;
+            if (remainingPixels.length > 0) {
+              // Pecah sisa piksel menjadi bagian-bagian terhubung menggunakan BFS
+              const components = splitPointsIntoComponents(remainingPixels);
+              components.forEach((comp, idx) => {
+                const partSuffix = components.length > 1 ? ` (Part ${idx + 1})` : '';
+                nextShapes.push({
+                  id: `points-${Date.now()}-${Math.random()}`,
+                  name: `${shape.name}${partSuffix}`,
+                  type: 'points',
+                  points: comp,
+                  color: shape.color,
+                  thickness: 1, // tipe points dirender per koordinat 1px
+                  visible: shape.visible,
+                  locked: shape.locked
+                });
+              });
+            }
+            // Jika sisa piksel === 0, objek dihapus sepenuhnya dari daftar
+          } else {
+            // Objek utuh tanpa modifikasi
+            nextShapes.push(shape);
+          }
+        });
+
+        if (anyModified) {
+          pushState(nextShapes);
+          setSelectedShapeId(null);
+        }
       }
       polyVerticesRef.current = [];
       isDrawingRef.current = false;
@@ -1285,8 +1565,10 @@ export default function App() {
       clone.x2 += 3; clone.y2 += 3;
     } else if (clone.type === 'circle' || clone.type === 'ellipse') {
       clone.xc += 3; clone.yc += 3;
-    } else if (clone.type === 'polygon') {
+    } else if (clone.type === 'polygon' || clone.type === 'eraser') {
       clone.vertices = clone.vertices.map(v => ({ x: v.x + 3, y: v.y + 3 }));
+    } else if (clone.type === 'points') {
+      clone.points = clone.points.map(v => ({ x: v.x + 3, y: v.y + 3 }));
     }
 
     pushState([...shapes, clone]);
@@ -1321,11 +1603,14 @@ export default function App() {
     pushState(updated);
   };
 
-  const handleDeleteShape = (id) => {
-    const updated = shapes.filter(s => s.id !== id);
+  function handleDeleteShape(id) {
+    const updated = shapesRef.current.filter(s => s.id !== id);
     pushState(updated);
-    if (selectedShapeId === id) setSelectedShapeId(null);
-  };
+    if (selectedShapeIdRef.current === id) {
+      setSelectedShapeId(null);
+      selectedShapeIdRef.current = null;
+    }
+  }
 
   const handleRenameShape = (id, newName) => {
     if (!newName.trim()) return;
@@ -1564,6 +1849,18 @@ function reflectionMatrix(refX, refY) {
           >
             <span>✏️</span>
             <label>Pen</label>
+          </button>
+
+          <button 
+            className={`toolbox-btn ${activeTool === 'eraser' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTool('eraser');
+              setShowReflectionPreview(false);
+            }}
+            title="Penghapus Bebas (Eraser)"
+          >
+            <span>🧽</span>
+            <label>Eraser</label>
           </button>
           
           <div className="h-divider" />
@@ -2004,49 +2301,52 @@ function reflectionMatrix(refX, refY) {
           {/* SEKSI 4: LAYERS / OBJECT LIST */}
           <section className="panel-section" style={{ maxHeight: '180px', overflowY: 'auto' }}>
             <div className="panel-title">
-              <span>📋</span> DAFTAR LAPISAN LAYERS ({shapes.length})
+              <span>📋</span> DAFTAR LAPISAN LAYERS ({shapes.filter(s => s.type !== 'eraser').length})
             </div>
             
             <div className="object-list">
-              {shapes.map((s, idx) => (
-                <div 
-                  key={s.id} 
-                  className={`object-item ${selectedShapeId === s.id ? 'selected' : ''}`}
-                  onClick={() => setSelectedShapeId(s.id)}
-                >
-                  <div className="obj-info">
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }} title="Tampilkan/Sembunyikan">
-                      {s.visible ? '👁️' : '🕶️'}
-                    </button>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleLock(s.id); }} title="Kunci Transformasi">
-                      {s.locked ? '🔒' : '🔓'}
-                    </button>
-                    <input 
-                      type="text" 
-                      className="styled-input-borderless"
-                      value={s.name} 
-                      onChange={(e) => handleRenameShape(s.id, e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                    />
+              {shapes.map((s, idx) => {
+                if (s.type === 'eraser') return null;
+                return (
+                  <div 
+                    key={s.id} 
+                    className={`object-item ${selectedShapeId === s.id ? 'selected' : ''}`}
+                    onClick={() => setSelectedShapeId(s.id)}
+                  >
+                    <div className="obj-info">
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }} title="Tampilkan/Sembunyikan">
+                        {s.visible ? '👁️' : '🕶️'}
+                      </button>
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); toggleLock(s.id); }} title="Kunci Transformasi">
+                        {s.locked ? '🔒' : '🔓'}
+                      </button>
+                      <input 
+                        type="text" 
+                        className="styled-input-borderless"
+                        value={s.name} 
+                        onChange={(e) => handleRenameShape(s.id, e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
+                    
+                    <div style={{ display: 'flex', gap: '0.15rem' }}>
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerUp(idx); }} disabled={idx === shapes.length - 1} title="Bawa ke Atas">
+                        🔼
+                      </button>
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerDown(idx); }} disabled={idx === 0} title="Kirim ke Bawah">
+                        🔽
+                      </button>
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDuplicateShape(s.id); }} title="Duplikat Layer">
+                        👯
+                      </button>
+                      <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDeleteShape(s.id); }} title="Hapus Layer">
+                        🗑️
+                      </button>
+                    </div>
                   </div>
-                  
-                  <div style={{ display: 'flex', gap: '0.15rem' }}>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerUp(idx); }} disabled={idx === shapes.length - 1} title="Bawa ke Atas">
-                      🔼
-                    </button>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); moveLayerDown(idx); }} disabled={idx === 0} title="Kirim ke Bawah">
-                      🔽
-                    </button>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDuplicateShape(s.id); }} title="Duplikat Layer">
-                      👯
-                    </button>
-                    <button className="delete-btn" onClick={(e) => { e.stopPropagation(); handleDeleteShape(s.id); }} title="Hapus Layer">
-                      🗑️
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {shapes.length === 0 && (
+                );
+              })}
+              {shapes.filter(s => s.type !== 'eraser').length === 0 && (
                 <div style={{ padding: '0.75rem', textAlign: 'center', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                   Belum ada objek. Gambar di kanvas.
                 </div>

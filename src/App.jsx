@@ -277,6 +277,12 @@ const RESOLUTIONS = [
   { name: 'HD (1280x720)', w: 1280, h: 720 },
 ];
 
+let globalCounter = 0;
+function generateId(prefix = 'shape') {
+  globalCounter++;
+  return `${prefix}-${Date.now()}-${globalCounter}`;
+}
+
 export default function App() {
   // --- KANVAS RESOLUSI & VIEWPORT ---
   const [canvasWidth, setCanvasWidth] = useState(800);
@@ -296,6 +302,8 @@ export default function App() {
 
   // --- ARSIR (HATCH STYLE) UNTUK FILL ---
   const [hatchStyle, setHatchStyle] = useState('solid'); // solid | diagonal | horizontal | vertical | cross
+  const [fillColor, setFillColor] = useState('none'); // none | hex color
+  const [fillStyle, setFillStyle] = useState('solid'); // solid | diagonal | horizontal | vertical | cross
 
   // --- TRANSFORMAASI MANUAL & SHEAR ---
   const [tx, setTx] = useState(0);
@@ -380,6 +388,8 @@ export default function App() {
   const strokeColorRef = useRef(strokeColor);
   const lineWidthRef = useRef(lineWidth);
   const lineTypeRef = useRef(lineType);
+  const fillColorRef = useRef(fillColor);
+  const fillStyleRef = useRef(fillStyle);
   const grayscaleAmountRef = useRef(grayscaleAmount);
   const canvasThemeRef = useRef(canvasTheme);
   const sketchyModeRef = useRef(sketchyMode);
@@ -418,6 +428,8 @@ export default function App() {
   useEffect(() => { strokeColorRef.current = strokeColor; }, [strokeColor]);
   useEffect(() => { lineWidthRef.current = lineWidth; }, [lineWidth]);
   useEffect(() => { lineTypeRef.current = lineType; }, [lineType]);
+  useEffect(() => { fillColorRef.current = fillColor; }, [fillColor]);
+  useEffect(() => { fillStyleRef.current = fillStyle; }, [fillStyle]);
   useEffect(() => { grayscaleAmountRef.current = grayscaleAmount; }, [grayscaleAmount]);
   useEffect(() => { canvasThemeRef.current = canvasTheme; }, [canvasTheme]);
   useEffect(() => { sketchyModeRef.current = sketchyMode; }, [sketchyMode]);
@@ -428,6 +440,56 @@ export default function App() {
   const changeSelection = (ids) => {
     setSelectedShapeIds(ids);
     setSelectedShapeId(ids[0] || null);
+    if (ids.length > 0) {
+      const primary = shapesRef.current.find(s => s.id === ids[0]);
+      if (primary) {
+        if (primary.color) setStrokeColor(primary.color);
+        if (primary.thickness) setLineWidth(primary.thickness);
+        if (primary.lineType) setLineType(primary.lineType);
+        if (primary.fillColor !== undefined) setFillColor(primary.fillColor);
+        if (primary.fillStyle !== undefined) setFillStyle(primary.fillStyle);
+      }
+    }
+  };
+
+  const updateSelectedShapesProperty = (key, value) => {
+    const ids = selectedShapeIdsRef.current;
+    if (ids.length > 0) {
+      const updated = shapesRef.current.map(s => {
+        if (ids.includes(s.id) && !s.locked) {
+          return { ...s, [key]: value };
+        }
+        return s;
+      });
+      pushState(updated);
+      shapesRef.current = updated;
+      renderCanvasDirectly();
+    }
+  };
+
+  const changeStrokeColor = (color) => {
+    setStrokeColor(color);
+    updateSelectedShapesProperty('color', color);
+  };
+
+  const changeLineWidth = (width) => {
+    setLineWidth(width);
+    updateSelectedShapesProperty('thickness', width);
+  };
+
+  const changeLineType = (type) => {
+    setLineType(type);
+    updateSelectedShapesProperty('lineType', type);
+  };
+
+  const changeFillColor = (color) => {
+    setFillColor(color);
+    updateSelectedShapesProperty('fillColor', color);
+  };
+
+  const changeFillStyle = (style) => {
+    setFillStyle(style);
+    updateSelectedShapesProperty('fillStyle', style);
   };
 
   useEffect(() => { canvasWidthRef.current = canvasWidth; }, [canvasWidth]);
@@ -647,7 +709,7 @@ export default function App() {
 
     const matrix = getReflectionMatrix(target, reflectionAxis);
     const reflected = transformShape(target, matrix);
-    reflected.id = `shape-${Date.now()}`;
+    reflected.id = generateId('shape');
     reflected.name = `${target.name} (Cermin Sumbu ${reflectionAxis.toUpperCase()})`;
 
     pushState([...shapes, reflected]);
@@ -738,6 +800,62 @@ export default function App() {
 
       const thickness = shape.type === 'points' ? 1 : (shape.thickness || 1);
       const style = customLineType !== null ? customLineType : (shape.lineType || 'solid');
+
+      const isClosed = shape.type === 'circle' || shape.type === 'ellipse' || (shape.type === 'polygon' && shape.closed);
+      if (isClosed && shape.fillColor && shape.fillColor !== 'none') {
+        const bbox = getShapeBoundingBox(shape);
+        if (bbox) {
+          const fillColorUint = getProcessedColorUint(shape.fillColor);
+          const fStyle = shape.fillStyle || 'solid';
+
+          const startX = Math.max(0, Math.floor(bbox.x1));
+          const endX = Math.min(localCols - 1, Math.ceil(bbox.x2));
+          const startY = Math.max(0, Math.floor(bbox.y1));
+          const endY = Math.min(localRows - 1, Math.ceil(bbox.y2));
+
+          for (let gy = startY; gy <= endY; gy++) {
+            for (let gx = startX; gx <= endX; gx++) {
+              let isInside = false;
+              if (shape.type === 'circle') {
+                isInside = Math.hypot(gx - shape.xc, gy - shape.yc) <= shape.r;
+              } else if (shape.type === 'ellipse') {
+                const dx = (gx - shape.xc) / shape.rx;
+                const dy = (gy - shape.yc) / shape.ry;
+                isInside = (dx * dx + dy * dy) <= 1.0;
+              } else if (shape.type === 'polygon' && shape.closed) {
+                // Ray-casting point-in-polygon containment test
+                let inside = false;
+                const v = shape.vertices;
+                for (let k = 0, l = v.length - 1; k < v.length; l = k++) {
+                  const xi = v[k].x, yi = v[k].y;
+                  const xj = v[l].x, yj = v[l].y;
+                  const intersect = ((yi > gy) !== (yj > gy))
+                      && (gx < (xj - xi) * (gy - yi) / (yj - yi) + xi);
+                  if (intersect) inside = !inside;
+                }
+                isInside = inside;
+              }
+
+              if (isInside) {
+                let shouldPaint = true;
+                if (fStyle === 'diagonal') {
+                  shouldPaint = (gx + gy) % 4 === 0;
+                } else if (fStyle === 'horizontal') {
+                  shouldPaint = gy % 4 === 0;
+                } else if (fStyle === 'vertical') {
+                  shouldPaint = gx % 4 === 0;
+                } else if (fStyle === 'cross') {
+                  shouldPaint = (gx + gy) % 4 === 0 || (gx - gy) % 4 === 0;
+                }
+
+                if (shouldPaint) {
+                  plot32(gx, gy, fillColorUint);
+                }
+              }
+            }
+          }
+        }
+      }
 
       points.forEach((pt, idx) => {
         if (style === 'dashed' && Math.floor(idx / 4) % 2 === 1) return;
@@ -977,6 +1095,18 @@ export default function App() {
     }
   };
 
+  const handleDeleteShape = (id) => {
+    const targetIds = selectedShapeIdsRef.current.includes(id) 
+      ? selectedShapeIdsRef.current 
+      : [id];
+
+    const updated = shapesRef.current.filter(s => !targetIds.includes(s.id));
+    pushState(updated);
+    
+    const remainingSelected = selectedShapeIdsRef.current.filter(sid => !targetIds.includes(sid));
+    changeSelection(remainingSelected);
+  };
+
   useEffect(() => {
     renderCanvasDirectly();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1075,7 +1205,7 @@ export default function App() {
     // 1. Fills w/ Hatch (Arsir) support
     if (tool === 'flood-fill') {
       const newFill = { 
-        id: `fill-${Date.now()}`, 
+        id: generateId('fill'), 
         name: `Flood Fill (${hatchStyle.toUpperCase()})`, 
         type: 'flood', x: gx, y: gy, 
         color: sColor, hatchStyle,
@@ -1087,7 +1217,7 @@ export default function App() {
 
     if (tool === 'boundary-fill') {
       const newFill = { 
-        id: `boundary-${Date.now()}`, 
+        id: generateId('boundary'), 
         name: `Boundary Fill (${hatchStyle.toUpperCase()})`, 
         type: 'boundary', x: gx, y: gy, 
         color: sColor, boundaryColor: sColor, hatchStyle,
@@ -1541,7 +1671,7 @@ export default function App() {
     if (tool === 'pencil') {
       const list = polyVerticesRef.current;
       if (list.length >= 1) {
-        const id = `pencil-${Date.now()}`;
+        const id = generateId('pencil');
         const newShape = {
           id, name: `Freehand Sketch [${shapes.length + 1}]`,
           type: 'polygon', vertices: list, closed: false,
@@ -1604,7 +1734,7 @@ export default function App() {
               components.forEach((comp, idx) => {
                 const partSuffix = components.length > 1 ? ` (Part ${idx + 1})` : '';
                 nextShapes.push({
-                  id: `points-${Date.now()}-${Math.random()}`,
+                  id: generateId('points'),
                   name: `${shape.name}${partSuffix}`,
                   type: 'points',
                   points: comp,
@@ -1634,7 +1764,7 @@ export default function App() {
     }
 
     let newShape = null;
-    const id = `shape-${Date.now()}`;
+    const id = generateId('shape');
 
     const x1 = Math.min(start.x, gx);
     const y1 = Math.min(start.y, gy);
@@ -1646,31 +1776,31 @@ export default function App() {
     const H = y2 - y1;
 
     if (tool === 'line-bresenham') {
-      newShape = { id, name: `Garis [${shapes.length + 1}]`, type: 'line', x1: start.x, y1: start.y, x2: gx, y2: gy, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+      newShape = { id, name: `Garis [${shapes.length + 1}]`, type: 'line', x1: start.x, y1: start.y, x2: gx, y2: gy, color: sColor, thickness: sWidth, lineType: sType, fillColor: 'none', fillStyle: 'solid', visible: true, locked: false };
     } else if (tool === 'circle-midpoint') {
       const r = Math.round(Math.hypot(gx - start.x, gy - start.y));
-      newShape = { id, name: `Lingkaran [${shapes.length + 1}]`, type: 'circle', xc: start.x, yc: start.y, r, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+      newShape = { id, name: `Lingkaran [${shapes.length + 1}]`, type: 'circle', xc: start.x, yc: start.y, r, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false };
     } else if (tool === 'ellipse-midpoint') {
       const rx = Math.abs(gx - start.x);
       const ry = Math.abs(gy - start.y);
-      newShape = { id, name: `Elips [${shapes.length + 1}]`, type: 'ellipse', xc: start.x, yc: start.y, rx, ry, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+      newShape = { id, name: `Elips [${shapes.length + 1}]`, type: 'ellipse', xc: start.x, yc: start.y, rx, ry, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false };
     } else if (tool === 'rect') {
       newShape = {
         id, name: `Kotak [${shapes.length + 1}]`, type: 'polygon',
         vertices: [{ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }],
-        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false
       };
     } else if (tool === 'triangle') {
       newShape = {
         id, name: `Segitiga [${shapes.length + 1}]`, type: 'polygon',
         vertices: [{ x: Math.round(xc), y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }],
-        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false
       };
     } else if (tool === 'diamond') {
       newShape = {
         id, name: `Belah Ketupat [${shapes.length + 1}]`, type: 'polygon',
         vertices: [{ x: Math.round(xc), y: y1 }, { x: x2, y: Math.round(yc) }, { x: Math.round(xc), y: y2 }, { x: x1, y: Math.round(yc) }],
-        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false
       };
     } else if (tool === 'arrow') {
       newShape = {
@@ -1684,7 +1814,7 @@ export default function App() {
           { x: Math.round(x1 + 0.6 * W), y: Math.round(y1 + 0.65 * H) },
           { x: x1, y: Math.round(y1 + 0.65 * H) }
         ],
-        closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false
+        closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false
       };
     } else if (tool === 'star') {
       const v = [];
@@ -1694,7 +1824,7 @@ export default function App() {
         const ry = i % 2 === 0 ? H / 2 : H / 5;
         v.push({ x: Math.round(xc + rx * Math.cos(theta)), y: Math.round(yc + ry * Math.sin(theta)) });
       }
-      newShape = { id, name: `Bintang [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+      newShape = { id, name: `Bintang [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false };
     } else if (tool === 'heart') {
       const v = [];
       for (let i = 0; i < 40; i++) {
@@ -1703,7 +1833,7 @@ export default function App() {
         const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
         v.push({ x: Math.round(xc + hx * (W / 32)), y: Math.round(yc + hy * (H / 29)) });
       }
-      newShape = { id, name: `Jantung [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, visible: true, locked: false };
+      newShape = { id, name: `Jantung [${shapes.length + 1}]`, type: 'polygon', vertices: v, closed: true, color: sColor, thickness: sWidth, lineType: sType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false };
     }
 
     if (newShape) {
@@ -1719,9 +1849,9 @@ export default function App() {
     const list = polyVerticesRef.current;
     if (list.length < 2) return;
 
-    const id = `poly-${Date.now()}`;
+    const id = generateId('poly');
     const newShape = {
-      id, name: `Polygon Bebas [${shapes.length + 1}]`, type: 'polygon', vertices: list, closed: true, color: strokeColor, thickness: lineWidth, lineType, visible: true, locked: false
+      id, name: `Polygon Bebas [${shapes.length + 1}]`, type: 'polygon', vertices: list, closed: true, color: strokeColor, thickness: lineWidth, lineType, fillColor: fillColorRef.current, fillStyle: fillStyleRef.current, visible: true, locked: false
     };
 
     pushState([...shapes, newShape]);
@@ -1788,7 +1918,7 @@ export default function App() {
   const handleDuplicateShape = (id) => {
     const target = shapes.find(s => s.id === id);
     if (!target) return;
-    const id2 = `shape-${Date.now()}`;
+    const id2 = generateId('shape');
     const clone = JSON.parse(JSON.stringify(target));
     clone.id = id2;
     clone.name = `${target.name} (Copy)`;
@@ -1836,17 +1966,7 @@ export default function App() {
     pushState(updated);
   };
 
-  function handleDeleteShape(id) {
-    const targetIds = selectedShapeIdsRef.current.includes(id) 
-      ? selectedShapeIdsRef.current 
-      : [id];
 
-    const updated = shapesRef.current.filter(s => !targetIds.includes(s.id));
-    pushState(updated);
-    
-    const remainingSelected = selectedShapeIdsRef.current.filter(sid => !targetIds.includes(sid));
-    changeSelection(remainingSelected);
-  }
 
   const handleRenameShape = (id, newName) => {
     if (!newName.trim()) return;
@@ -2406,14 +2526,14 @@ function isPointInPolygon(gx, gy, vertices) {
 
             {/* Warna stroke */}
             <div className="input-row" style={{ marginTop: '0.75rem' }}>
-              <label>Pilihan Warna Utama</label>
+              <label>Pilihan Warna Utama (Outline)</label>
               <div className="color-swatch-container">
                 {COLOR_PRESETS.map(c => (
                   <div 
                     key={c}
                     className={`color-swatch ${strokeColor === c ? 'active' : ''}`}
                     style={{ backgroundColor: c }}
-                    onClick={() => setStrokeColor(c)}
+                    onClick={() => changeStrokeColor(c)}
                   />
                 ))}
               </div>
@@ -2422,15 +2542,68 @@ function isPointInPolygon(gx, gy, vertices) {
                   type="color" 
                   className="color-picker-btn"
                   value={strokeColor} 
-                  onChange={(e) => setStrokeColor(e.target.value)} 
+                  onChange={(e) => changeStrokeColor(e.target.value)} 
                 />
                 <input 
                   type="text" 
                   className="styled-input" 
                   value={strokeColor.toUpperCase()} 
-                  onChange={(e) => setStrokeColor(e.target.value)}
+                  onChange={(e) => changeStrokeColor(e.target.value)}
                 />
               </div>
+            </div>
+
+            {/* Warna Isi (Fill Color) & Gaya Isi */}
+            <div className="input-row" style={{ marginTop: '0.75rem', background: 'rgba(139, 92, 246, 0.04)', padding: '0.5rem', borderRadius: '0.375rem' }}>
+              <label style={{ color: '#a5b4fc', fontWeight: '600' }}>Warna Isi & Gaya (Fill)</label>
+              <div className="color-swatch-container">
+                <div 
+                  className={`color-swatch ${fillColor === 'none' ? 'active' : ''}`}
+                  style={{ 
+                    background: 'linear-gradient(45deg, transparent 45%, red 45%, red 55%, transparent 55%)',
+                    border: '1px solid var(--border-color)'
+                  }}
+                  onClick={() => changeFillColor('none')}
+                  title="Tanpa Isi (Transparan)"
+                />
+                {COLOR_PRESETS.map(c => (
+                  <div 
+                    key={c}
+                    className={`color-swatch ${fillColor === c ? 'active' : ''}`}
+                    style={{ backgroundColor: c }}
+                    onClick={() => changeFillColor(c)}
+                  />
+                ))}
+              </div>
+              <div className="color-inputs" style={{ marginBottom: '0.5rem' }}>
+                <input 
+                  type="color" 
+                  className="color-picker-btn"
+                  disabled={fillColor === 'none'}
+                  value={fillColor === 'none' ? '#ffffff' : fillColor} 
+                  onChange={(e) => changeFillColor(e.target.value)} 
+                />
+                <input 
+                  type="text" 
+                  className="styled-input" 
+                  disabled={fillColor === 'none'}
+                  value={fillColor === 'none' ? 'NONE' : fillColor.toUpperCase()} 
+                  onChange={(e) => changeFillColor(e.target.value)}
+                />
+              </div>
+
+              <select 
+                className="styled-select"
+                disabled={fillColor === 'none'}
+                value={fillStyle} 
+                onChange={(e) => changeFillStyle(e.target.value)}
+              >
+                <option value="solid">Solid (Warna Penuh)</option>
+                <option value="diagonal">Arsir Diagonal</option>
+                <option value="horizontal">Arsir Horizontal</option>
+                <option value="vertical">Arsir Vertikal</option>
+                <option value="cross">Arsir Silang (Cross Hatch)</option>
+              </select>
             </div>
 
             {/* Slider Grayscale (Atribut Output) */}
@@ -2455,7 +2628,7 @@ function isPointInPolygon(gx, gy, vertices) {
                 <select 
                   className="styled-select" 
                   value={lineType} 
-                  onChange={(e) => setLineType(e.target.value)}
+                  onChange={(e) => changeLineType(e.target.value)}
                 >
                   <option value="solid">Solid (Utuh)</option>
                   <option value="dashed">Dashed</option>
@@ -2472,7 +2645,7 @@ function isPointInPolygon(gx, gy, vertices) {
                     max="9" 
                     step="2" 
                     value={lineWidth} 
-                    onChange={(e) => setLineWidth(Number(e.target.value))}
+                    onChange={(e) => changeLineWidth(Number(e.target.value))}
                   />
                   <span className="range-value">{lineWidth}px</span>
                 </div>
